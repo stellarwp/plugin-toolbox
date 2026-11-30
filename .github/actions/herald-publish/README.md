@@ -45,20 +45,24 @@ product has to exist: the action creates versions, never products.
 ## What it does
 
 1. Checks every input before any call.
-2. Uploads the ZIP (`POST /api/v1/zips/upload`). Herald stores it, computes its SHA-256 and reads the
-   plugin header inside.
-3. Compares the version Herald read from the ZIP with `version`, and stops when they differ. A ZIP of
-   another version, or of another plugin on another version, is not published under this one.
-4. Reads the version of the product (`GET /api/v1/products/{product}/versions/{version}`) and
-   creates it when it is missing (`POST /api/v1/products/{product}/versions`). A new version is a
-   draft.
-5. Updates the version in one call (`PATCH` on the same address): the ZIP, the status and, when they
-   need a change, the changelog and the release date. Herald writes them together, so a refused
+2. Reads the version in the plugin header inside the ZIP and compares it with `version`. A ZIP of
+   another version, or of another plugin on another version, stops here, before anything is sent.
+3. Reads the version of the product (`GET /api/v1/products/{product}/versions/{version}`). A key
+   Herald refuses and a product it does not have stop here too, with no ZIP left in Herald.
+4. Uploads the ZIP (`POST /api/v1/zips/upload`). Herald stores it and computes its SHA-256.
+5. Creates the version when it is missing (`POST /api/v1/products/{product}/versions`). A new
+   version is a draft.
+6. Updates the version in one call (`PATCH` on the address of step 3): the ZIP, the status and, when
+   they need a change, the changelog and the release date. Herald writes them together, so a refused
    update never leaves the version published with the old ZIP.
-6. Checks that Herald's answer shows the status and the ZIP it asked for, and fails when it does
+7. Checks that Herald's answer shows the status and the ZIP it asked for, and fails when it does
    not.
 
 The run log and the job summary show the ZIP id and its SHA-256.
+
+The version of step 2 is read as WordPress finds it: in a `.php` right inside the top folder with a
+`Plugin Name` header, or in the `style.css` of a theme. When the action cannot read it, the check
+falls to what Herald read from the ZIP in step 4. When neither can, the run goes on with a warning.
 
 ## The changelog and the release date
 
@@ -122,8 +126,7 @@ A run can be repeated after a late failure, for the same version:
 - **The version exists.** It is updated to point at the ZIP of this run. No second version is
   created.
 - **The build came out identical.** Herald refuses bytes it already stores and names the record in
-  the refusal. The action takes that id and goes on. It cannot read that ZIP's plugin header with a
-  `ci` key, so the version check of step 3 is skipped for a reused ZIP.
+  the refusal. The action takes that id and goes on.
 - **Another run created the version in between.** The create is refused as a duplicate, and the
   action goes on to the update.
 

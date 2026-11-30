@@ -22,8 +22,9 @@
 
 const fs = require('node:fs')
 const path = require('node:path')
+const zlib = require('node:zlib')
 
-const { validateVersion: validateReleaseVersion } = require('../../lib/versions.js')
+const { STELLARWP_VERSION_PATTERN } = require('../../lib/versions.js')
 
 /** Closes every error message raised before the first write. */
 const NOTHING = 'Nothing was published to Herald.'
@@ -41,8 +42,17 @@ const REQUEST_TIMEOUT_MS = 30 * 1000
  */
 const DUPLICATE_ZIP = /a ZIP with this content already exists \(id: ([0-9a-f-]{36})\)/i
 
+/** The signatures of the zip records the reader below walks. */
+const ZIP_END_OF_DIRECTORY = 0x06054b50
+const ZIP_DIRECTORY_ENTRY = 0x02014b50
+const ZIP_LOCAL_HEADER = 0x04034b50
+
+/** How much of a file WordPress reads to find its header, and the most a main file may inflate to. */
+const HEADER_BYTES = 8192
+const MAIN_FILE_LIMIT = 5 * 1024 * 1024
+
 /**
- * Reads the version to publish: the shared rule, with this action's closing line.
+ * Reads the version to publish: three or four numeric parts, the shape every release has.
  *
  * @param {string} version The `version` input.
  *
@@ -51,7 +61,20 @@ const DUPLICATE_ZIP = /a ZIP with this content already exists \(id: ([0-9a-f-]{3
  * @returns {string} The version, without surrounding whitespace.
  */
 function validateVersion(version) {
-  return validateReleaseVersion(version, NOTHING)
+  const trimmed = String(version ?? '').trim()
+
+  if (trimmed === '') {
+    throw new Error(`No version was given: pass the version being released. ${NOTHING}`)
+  }
+
+  if (!STELLARWP_VERSION_PATTERN.test(trimmed)) {
+    throw new Error(
+      `'${trimmed}' is not a version Herald gets from this action. It takes three or four numeric parts, ` +
+        `such as 4.17.0 or 4.17.0.1, with no pre-release suffix and no leading v. ${NOTHING}`
+    )
+  }
+
+  return trimmed
 }
 
 /**
@@ -146,7 +169,8 @@ function readStatus(status) {
  *
  * @throws {Error} When it is empty, not a `.zip`, not a file, or an empty file.
  *
- * @returns {{name: string, file: string, size: number}} The file's name, its path and its size.
+ * @returns {{name: string, file: string, size: number, data: Buffer}} The file's name, its path, its
+ *          size and its bytes.
  */
 function readZip(zip, cwd) {
   const trimmed = String(zip ?? '').trim()
@@ -175,7 +199,7 @@ function readZip(zip, cwd) {
     throw new Error(`zip '${trimmed}' is empty. ${NOTHING}`)
   }
 
-  return { name: path.basename(file), file, size: stat.size }
+  return { name: path.basename(file), file, size: stat.size, data: fs.readFileSync(file) }
 }
 
 /**
@@ -225,6 +249,121 @@ function readChangelogFile(input, cwd) {
   }
 
   return entries.join('\n')
+}
+
+/**
+ * Lists the files of a zip from its central directory, the index at the end of the archive.
+ *
+ * @param {Buffer} zip The archive.
+ *
+ * @returns {Array<{name: string, method: number, size: number, offset: number}>|null} Each file's
+ *          name, compression method, compressed size and the offset of its local header. Null when
+ *          the bytes are not a zip this reader walks: no directory, or a zip64 archive.
+ */
+function zipEntries(zip) {
+  // The end record is the last 22 bytes, or sits before a comment of at most 65535.
+  let end = -1
+  for (let at = zip.length - 22; at >= Math.max(0, zip.length - 22 - 0xffff); at--) {
+    if (zip.readUInt32LE(at) === ZIP_END_OF_DIRECTORY) {
+      end = at
+      break
+    }
+  }
+
+  if (end === -1) {
+    return null
+  }
+
+  const count = zip.readUInt16LE(end + 10)
+  let at = zip.readUInt32LE(end + 16)
+  if (count === 0xffff || at === 0xffffffff) {
+    return null
+  }
+
+  const entries = []
+  for (let index = 0; index < count; index++) {
+    if (at + 46 > zip.length || zip.readUInt32LE(at) !== ZIP_DIRECTORY_ENTRY) {
+      return null
+    }
+
+    const nameLength = zip.readUInt16LE(at + 28)
+    entries.push({
+      name: zip.toString('utf8', at + 46, at + 46 + nameLength),
+      method: zip.readUInt16LE(at + 10),
+      size: zip.readUInt32LE(at + 20),
+      offset: zip.readUInt32LE(at + 42),
+    })
+    at += 46 + nameLength + zip.readUInt16LE(at + 30) + zip.readUInt16LE(at + 32)
+  }
+
+  return entries
+}
+
+/**
+ * Reads the first bytes of one file of a zip.
+ *
+ * @param {Buffer} zip   The archive.
+ * @param {object} entry One of `zipEntries`.
+ *
+ * @returns {string|null} The start of the file as text, or null when it cannot be read: a method
+ *                        other than stored or deflated, or data that does not inflate.
+ */
+function zipFileStart(zip, entry) {
+  const at = entry.offset
+  if (at + 30 > zip.length || zip.readUInt32LE(at) !== ZIP_LOCAL_HEADER) {
+    return null
+  }
+
+  const start = at + 30 + zip.readUInt16LE(at + 26) + zip.readUInt16LE(at + 28)
+  const data = zip.subarray(start, start + entry.size)
+
+  try {
+    const file = entry.method === 0 ? data : entry.method === 8 ? zlib.inflateRawSync(data, { maxOutputLength: MAIN_FILE_LIMIT }) : null
+
+    return file === null ? null : file.subarray(0, HEADER_BYTES).toString('utf8')
+  } catch {
+    return null
+  }
+}
+
+/**
+ * Reads the version in the header of the plugin or the theme inside a zip, as WordPress finds it:
+ * a `.php` right inside the top folder with a `Plugin Name` header, or the `style.css` there with
+ * a `Theme Name` header.
+ *
+ * It is what makes the version check possible before anything is sent, and for a ZIP Herald
+ * already holds, which Herald names without saying what is in it.
+ *
+ * @param {Buffer} zip The archive.
+ *
+ * @returns {{file: string, version: string}|null} The main file and its version, or null when the
+ *          bytes are not a zip this reads, or no main file with a version is found.
+ */
+function readZipVersion(zip) {
+  const entries = zipEntries(zip)
+  if (entries === null) {
+    return null
+  }
+
+  for (const entry of entries) {
+    const plugin = /^[^/]+\/[^/]+\.php$/.test(entry.name)
+    const theme = /^[^/]+\/style\.css$/.test(entry.name)
+    if (!plugin && !theme) {
+      continue
+    }
+
+    const start = zipFileStart(zip, entry)
+    const named = plugin ? /^[ \t/*#@]*Plugin Name:/im : /^[ \t/*#@]*Theme Name:/im
+    if (start === null || !named.test(start)) {
+      continue
+    }
+
+    const version = /^[ \t/*#@]*Version:[ \t]*(\S+)/im.exec(start)
+
+    return version ? { file: entry.name, version: version[1] } : null
+  }
+
+  return null
 }
 
 /**
@@ -372,7 +511,7 @@ function unconfirmed(answer) {
  */
 async function uploadZip({ fetch, base, apiKey, zip }) {
   const form = new FormData()
-  form.append('file', new Blob([fs.readFileSync(zip.file)], { type: 'application/zip' }), zip.name)
+  form.append('file', new Blob([zip.data], { type: 'application/zip' }), zip.name)
 
   const answer = await send({
     fetch,
@@ -405,8 +544,9 @@ async function uploadZip({ fetch, base, apiKey, zip }) {
  * @param {string}   options.cwd   The checkout, the working directory by default.
  * @param {Date}     options.now   The current time, for the release date of a version with none.
  *
- * @throws {Error} When an input is wrong, the ZIP holds another version, Herald refuses a call, or
- *                 its answer to the update shows another status or another ZIP.
+ * @throws {Error} When an input is wrong, the ZIP holds another version, Herald does not have the
+ *                 product or refuses a call, or its answer to the update shows another status or
+ *                 another ZIP.
  *
  * @returns {Promise<void>} Resolves once Herald confirms the version points at the ZIP, in the
  *                          status asked for.
@@ -421,6 +561,27 @@ async function runHeraldPublish({ core, env, fetch = globalThis.fetch, cwd = pro
   const apiKey = readApiKey(env.INPUT_API_KEY)
   core.setSecret(apiKey)
 
+  // The version in the ZIP's own plugin header, read here so a ZIP of another version, or of
+  // another plugin on another version, stops before anything is sent.
+  const inside = readZipVersion(zip.data)
+  if (inside !== null && inside.version !== version) {
+    throw new Error(`${zip.name} is version ${inside.version} (${inside.file}), not ${version}. ${NOTHING}`)
+  }
+
+  const versions = `${base}/api/v1/products/${encodeURIComponent(product)}/versions`
+  const versionUrl = `${versions}/${encodeURIComponent(version)}`
+
+  // Read before the upload: a key Herald refuses and a product it does not have stop here, with
+  // no ZIP left behind. Herald answers 404 for both a missing product and a missing version.
+  const found = await send({ fetch, url: versionUrl, apiKey })
+  if (found.status === 404 && /product .* not found/i.test(found.reason)) {
+    throw new Error(`Herald has no product '${product}': create it there, or correct the slug. ${NOTHING}`)
+  }
+
+  if (found.status !== 200 && found.status !== 404) {
+    throw new Error(`Reading ${product} ${version} in Herald failed (${failure(found)}). ${NOTHING}`)
+  }
+
   const uploaded = await uploadZip({ fetch, base, apiKey, zip })
   const stored = `The ZIP is in Herald as ${uploaded.id}, and no version of ${product} was changed.`
   core.info(
@@ -429,8 +590,8 @@ async function runHeraldPublish({ core, env, fetch = globalThis.fetch, cwd = pro
       : `Uploaded ${zip.name} as ${uploaded.id} (sha256 ${uploaded.sha256}).`
   )
 
-  // Herald reads the plugin header of the ZIP it stores. A ZIP of another version, or of another
-  // plugin on another version, stops here rather than being published under this one.
+  // Herald reads the plugin header too, of a ZIP it stores for the first time. It is the check
+  // left when the read above found no version.
   const zipVersion = uploaded.meta?.version
   if (typeof zipVersion === 'string' && zipVersion.trim() !== '' && zipVersion.trim() !== version) {
     throw new Error(
@@ -439,12 +600,8 @@ async function runHeraldPublish({ core, env, fetch = globalThis.fetch, cwd = pro
     )
   }
 
-  const versions = `${base}/api/v1/products/${encodeURIComponent(product)}/versions`
-  const versionUrl = `${versions}/${encodeURIComponent(version)}`
-
-  const found = await send({ fetch, url: versionUrl, apiKey })
-  if (found.status !== 200 && found.status !== 404) {
-    throw new Error(`Reading ${product} ${version} in Herald failed (${failure(found)}). ${stored}`)
+  if (inside === null && (typeof zipVersion !== 'string' || zipVersion.trim() === '')) {
+    core.warning(`The version inside ${zip.name} could not be read, so it was not compared with ${version}.`)
   }
 
   // What Herald holds for the version: read above, or answered by the create below. Null when
@@ -531,5 +688,6 @@ module.exports = {
   readZip,
   readChangelogFile,
   entriesOnly,
+  readZipVersion,
   readApiKey,
 }

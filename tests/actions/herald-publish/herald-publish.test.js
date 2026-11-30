@@ -5,15 +5,18 @@ const assert = require('node:assert')
 const fs = require('node:fs')
 const os = require('node:os')
 const path = require('node:path')
+const zlib = require('node:zlib')
 
 const {
   runHeraldPublish,
+  validateVersion,
   readUrl,
   readProduct,
   readStatus,
   readZip,
   readChangelogFile,
   entriesOnly,
+  readZipVersion,
   readApiKey,
 } = require('../../../.github/actions/herald-publish/herald-publish.js')
 const { coreWithOutputs, recordingFetch } = require('../../support/actions.js')
@@ -81,6 +84,71 @@ function publishEnv(overrides = {}) {
 }
 
 /**
+ * Builds a zip in memory, as `zip` writes it: a local header and the data per file, then the
+ * central directory and its end record.
+ *
+ * @param {object}  files   File contents by path inside the zip.
+ * @param {boolean} deflate Whether the files are compressed (method 8) or stored (method 0).
+ *
+ * @returns {Buffer} The zip.
+ */
+function zipOf(files, deflate = true) {
+  const locals = []
+  const directory = []
+  let offset = 0
+
+  for (const [name, contents] of Object.entries(files)) {
+    const raw = Buffer.from(contents)
+    const data = deflate ? zlib.deflateRawSync(raw) : raw
+    const file = Buffer.from(name)
+
+    const local = Buffer.alloc(30)
+    local.writeUInt32LE(0x04034b50, 0)
+    local.writeUInt16LE(deflate ? 8 : 0, 8)
+    local.writeUInt32LE(data.length, 18)
+    local.writeUInt32LE(raw.length, 22)
+    local.writeUInt16LE(file.length, 26)
+    locals.push(local, file, data)
+
+    const entry = Buffer.alloc(46)
+    entry.writeUInt32LE(0x02014b50, 0)
+    entry.writeUInt16LE(deflate ? 8 : 0, 10)
+    entry.writeUInt32LE(data.length, 20)
+    entry.writeUInt32LE(raw.length, 24)
+    entry.writeUInt16LE(file.length, 28)
+    entry.writeUInt32LE(offset, 42)
+    directory.push(entry, file)
+
+    offset += 30 + file.length + data.length
+  }
+
+  const central = Buffer.concat(directory)
+  const end = Buffer.alloc(22)
+  end.writeUInt32LE(0x06054b50, 0)
+  end.writeUInt16LE(Object.keys(files).length, 8)
+  end.writeUInt16LE(Object.keys(files).length, 10)
+  end.writeUInt32LE(central.length, 12)
+  end.writeUInt32LE(offset, 16)
+
+  return Buffer.concat([...locals, central, end])
+}
+
+/**
+ * The zip of the plugin at a version: a readme, an include, and the main file with its header.
+ *
+ * @param {string} version The version in the plugin header.
+ *
+ * @returns {Buffer} The zip.
+ */
+function pluginZip(version = '2.2.2') {
+  return zipOf({
+    'give-gift-aid/readme.txt': `=== Gift Aid ===\nStable tag: ${version}\n`,
+    'give-gift-aid/includes/version.php': "<?php\n/**\n * Version: 0.0.1\n */\n",
+    'give-gift-aid/give-gift-aid.php': `<?php\n/**\n * Plugin Name: Give - Gift Aid\n * Version:     ${version}\n */\n`,
+  })
+}
+
+/**
  * A checkout with the build in it, and any other file a test needs.
  *
  * @param {object} files File contents by path, added to the ZIP.
@@ -89,7 +157,7 @@ function publishEnv(overrides = {}) {
  */
 function checkoutWith(files = {}) {
   const cwd = fs.mkdtempSync(path.join(os.tmpdir(), 'herald-publish-'))
-  for (const [name, contents] of Object.entries({ 'give-gift-aid.zip': 'PK\u0003\u0004 the build', ...files })) {
+  for (const [name, contents] of Object.entries({ 'give-gift-aid.zip': pluginZip(), ...files })) {
     fs.mkdirSync(path.dirname(path.join(cwd, name)), { recursive: true })
     fs.writeFileSync(path.join(cwd, name), contents)
   }
@@ -215,6 +283,31 @@ describe('herald-publish', () => {
       assert.strictEqual(entriesOnly(undefined), null)
     })
 
+    it('reads the version in the plugin header of a zip, compressed or stored', () => {
+      assert.deepStrictEqual(readZipVersion(pluginZip('2.2.2')), { file: 'give-gift-aid/give-gift-aid.php', version: '2.2.2' })
+
+      const stored = zipOf({ 'my-plugin/my-plugin.php': '<?php\n// Plugin Name: Mine\n// Version: 4.17.0.1\n' }, false)
+      assert.deepStrictEqual(readZipVersion(stored), { file: 'my-plugin/my-plugin.php', version: '4.17.0.1' })
+    })
+
+    it('reads the version of a theme from its style.css', () => {
+      const theme = zipOf({ 'my-theme/functions.php': '<?php\n', 'my-theme/style.css': '/*\nTheme Name: Mine\nVersion: 1.4.0\n*/\n' })
+
+      assert.deepStrictEqual(readZipVersion(theme), { file: 'my-theme/style.css', version: '1.4.0' })
+    })
+
+    it('reads no version from a file that is not a zip, or a zip with no plugin header', () => {
+      assert.strictEqual(readZipVersion(Buffer.from('PK\u0003\u0004 not a zip')), null)
+      assert.strictEqual(readZipVersion(zipOf({ 'my-plugin/readme.txt': 'Stable tag: 1.0.0\n' })), null)
+      assert.strictEqual(readZipVersion(zipOf({ 'my-plugin/includes/deep.php': '<?php\n// Plugin Name: Deep\n// Version: 9.9.9\n' })), null)
+    })
+
+    it('refuses a version that is not three or four numeric parts', () => {
+      assert.throws(() => validateVersion('2.2.2-rc.1'), /is not a version Herald gets from this action.*Nothing was published to Herald/)
+      assert.throws(() => validateVersion(''), /No version was given/)
+      assert.strictEqual(validateVersion(' 2.2.2.1 '), '2.2.2.1')
+    })
+
     it('refuses a missing key and one with whitespace inside', () => {
       assert.strictEqual(readApiKey(' herald-ci-key\n'), 'herald-ci-key')
       assert.throws(() => readApiKey(''), /No api-key was given/)
@@ -241,12 +334,12 @@ describe('herald-publish', () => {
       await runHeraldPublish({ core, env: publishEnv(), fetch, cwd: checkoutWith(), now: NOW })
 
       assert.deepStrictEqual(calls(requests), [
-        'POST /api/v1/zips/upload',
         'GET /api/v1/products/gift-aid/versions/2.2.2',
+        'POST /api/v1/zips/upload',
         'POST /api/v1/products/gift-aid/versions',
         'PATCH /api/v1/products/gift-aid/versions/2.2.2',
       ])
-      assert.strictEqual(requests[0].body.get('file').name, 'give-gift-aid.zip')
+      assert.strictEqual(requests[1].body.get('file').name, 'give-gift-aid.zip')
       assert.deepStrictEqual(requests[2].body, { version: '2.2.2', zip_id: ZIP_ID })
       assert.deepStrictEqual(requests[3].body, {
         zip_id: ZIP_ID,
@@ -326,8 +419,8 @@ describe('herald-publish', () => {
       await runHeraldPublish({ core, env: publishEnv(), fetch, cwd: checkoutWith(), now: NOW })
 
       assert.deepStrictEqual(calls(requests), [
-        'POST /api/v1/zips/upload',
         'GET /api/v1/products/gift-aid/versions/2.2.2',
+        'POST /api/v1/zips/upload',
         'PATCH /api/v1/products/gift-aid/versions/2.2.2',
       ])
       assert.deepStrictEqual(requests[2].body, { zip_id: ZIP_ID, status: 'published' })
@@ -357,28 +450,83 @@ describe('herald-publish', () => {
   })
 
   describe('what stops it', () => {
-    it('refuses a ZIP whose plugin header holds another version', async (t) => {
+    it('refuses a ZIP whose plugin header holds another version, before any call', async (t) => {
       const { core, outputs } = await coreWithOutputs(t)
+      // Herald would take these bytes as a ZIP it already holds and say nothing about their version.
+      const { fetch, requests } = heraldFetch([
+        { method: 'POST', path: API.upload, status: 400, body: { error: `a ZIP with this content already exists (id: ${ZIP_ID})` } },
+        ...FRESH.slice(1),
+      ])
+      const cwd = checkoutWith({ 'give-gift-aid.zip': pluginZip('2.20.5') })
+
+      await assert.rejects(
+        runHeraldPublish({ core, env: publishEnv(), fetch, cwd, now: NOW }),
+        /give-gift-aid\.zip is version 2\.20\.5 \(give-gift-aid\/give-gift-aid\.php\), not 2\.2\.2\. Nothing was published to Herald/
+      )
+      assert.deepStrictEqual(requests, [])
+      assert.deepStrictEqual(outputs(), {})
+    })
+
+    it('refuses a ZIP it could not read when Herald reads another version in it', async (t) => {
+      const { core } = await coreWithOutputs(t)
       const recurring = { ...ZIP_RECORD, meta: { ...ZIP_RECORD.meta, main_file: 'give-recurring/give-recurring.php', version: '2.20.5' } }
       const { fetch, requests } = heraldFetch([{ method: 'POST', path: API.upload, status: 201, body: recurring }, ...FRESH.slice(1)])
+      const cwd = checkoutWith({ 'give-gift-aid.zip': 'PK\u0003\u0004 not a zip the action can read' })
+
+      await assert.rejects(
+        runHeraldPublish({ core, env: publishEnv(), fetch, cwd, now: NOW }),
+        /is version 2\.20\.5 \(give-recurring\/give-recurring\.php\), not 2\.2\.2.*no version of gift-aid was changed/s
+      )
+      assert.deepStrictEqual(calls(requests), ['GET /api/v1/products/gift-aid/versions/2.2.2', 'POST /api/v1/zips/upload'])
+    })
+
+    it('warns when neither the action nor Herald could read the version of the ZIP', async (t) => {
+      const { core, logged } = await coreWithOutputs(t)
+      const { fetch } = heraldFetch([
+        { method: 'POST', path: API.upload, status: 400, body: { error: `a ZIP with this content already exists (id: ${ZIP_ID})` } },
+        ...FRESH.slice(1),
+      ])
+      const cwd = checkoutWith({ 'give-gift-aid.zip': 'PK\u0003\u0004 not a zip the action can read' })
+
+      await runHeraldPublish({ core, env: publishEnv(), fetch, cwd, now: NOW })
+
+      assert.match(logged(), /::warning::The version inside give-gift-aid\.zip could not be read, so it was not compared with 2\.2\.2/)
+    })
+
+    it('stops before the upload when Herald does not have the product', async (t) => {
+      const { core } = await coreWithOutputs(t)
+      const { fetch, requests } = heraldFetch([
+        FRESH[0],
+        { method: 'GET', path: API.version, status: 404, body: { error: "product 'gift-aid' not found" } },
+      ])
 
       await assert.rejects(
         runHeraldPublish({ core, env: publishEnv(), fetch, cwd: checkoutWith(), now: NOW }),
-        /is version 2\.20\.5 \(give-recurring\/give-recurring\.php\), not 2\.2\.2.*no version of gift-aid was changed/s
+        /Herald has no product 'gift-aid'.*Nothing was published to Herald/
       )
-      assert.deepStrictEqual(calls(requests), ['POST /api/v1/zips/upload'])
-      assert.deepStrictEqual(outputs(), {})
+      assert.deepStrictEqual(calls(requests), ['GET /api/v1/products/gift-aid/versions/2.2.2'])
+    })
+
+    it('stops before the upload when Herald refuses the key', async (t) => {
+      const { core } = await coreWithOutputs(t)
+      const { fetch, requests } = heraldFetch([FRESH[0], { method: 'GET', path: API.version, status: 401, body: { error: 'unauthorized' } }])
+
+      await assert.rejects(
+        runHeraldPublish({ core, env: publishEnv(), fetch, cwd: checkoutWith(), now: NOW }),
+        /Reading gift-aid 2\.2\.2 in Herald failed \(HTTP 401: unauthorized\)\. Nothing was published to Herald/
+      )
+      assert.deepStrictEqual(calls(requests), ['GET /api/v1/products/gift-aid/versions/2.2.2'])
     })
 
     it('stops at an upload Herald refuses', async (t) => {
       const { core } = await coreWithOutputs(t)
-      const { fetch, requests } = heraldFetch([{ method: 'POST', path: API.upload, status: 401, body: { error: 'invalid API key' } }])
+      const { fetch, requests } = heraldFetch([FRESH[1], { method: 'POST', path: API.upload, status: 400, body: { error: 'ZIP security check failed: too many entries' } }])
 
       await assert.rejects(
         runHeraldPublish({ core, env: publishEnv(), fetch, cwd: checkoutWith(), now: NOW }),
-        /Uploading give-gift-aid\.zip to Herald failed \(HTTP 401: invalid API key\)\. Nothing was published to Herald/
+        /Uploading give-gift-aid\.zip to Herald failed \(HTTP 400: ZIP security check failed: too many entries\)\. Nothing was published to Herald/
       )
-      assert.deepStrictEqual(calls(requests), ['POST /api/v1/zips/upload'])
+      assert.deepStrictEqual(calls(requests), ['GET /api/v1/products/gift-aid/versions/2.2.2', 'POST /api/v1/zips/upload'])
     })
 
     it('says so when Herald does not answer', async (t) => {
@@ -393,15 +541,15 @@ describe('herald-publish', () => {
       )
     })
 
-    it('says no version changed when the read of the version fails', async (t) => {
+    it('uploads nothing when the read of the version fails', async (t) => {
       const { core } = await coreWithOutputs(t)
       const { fetch, requests } = heraldFetch([FRESH[0], { method: 'GET', path: API.version, status: 500, body: { error: 'database error' } }])
 
       await assert.rejects(
         runHeraldPublish({ core, env: publishEnv(), fetch, cwd: checkoutWith(), now: NOW }),
-        /Reading gift-aid 2\.2\.2 in Herald failed \(HTTP 500: database error\)\. The ZIP is in Herald as 11111111.*no version of gift-aid was changed/
+        /Reading gift-aid 2\.2\.2 in Herald failed \(HTTP 500: database error\)\. Nothing was published to Herald/
       )
-      assert.strictEqual(requests.length, 2)
+      assert.strictEqual(requests.length, 1)
     })
 
     it('does not say the version is missing when the create got no answer', async (t) => {
@@ -438,7 +586,7 @@ describe('herald-publish', () => {
 
       await assert.rejects(
         runHeraldPublish({ core, env: publishEnv(), fetch, cwd: checkoutWith(), now: NOW }),
-        /Uploading give-gift-aid\.zip to Herald failed \(no answer: terminated\)/
+        /Reading gift-aid 2\.2\.2 in Herald failed \(no answer: terminated\)\. Nothing was published to Herald/
       )
     })
 
