@@ -629,6 +629,9 @@ async function runHeraldPublish({ core, env, fetch = globalThis.fetch, cwd = pro
   // The changelog field takes entries only. Without a file, the header Herald wrote above the
   // entries it read from the ZIP goes; a changelog that holds entries only is left alone.
   const entries = changelog ?? entriesOnly(current?.changelog)
+  if (changelog === null && entries !== null) {
+    core.info('Took the version header out of the changelog Herald read from the ZIP.')
+  }
   const undated = current !== null && !current?.release_date
 
   // One call for the ZIP, the status and the rest: Herald writes them together, so a refused

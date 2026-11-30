@@ -351,6 +351,7 @@ describe('herald-publish', () => {
       assert.deepStrictEqual(outputs(), { 'zip-id': ZIP_ID, sha256: SHA256, status: 'published', created: 'true' })
       assert.match(summary(), /`gift-aid` 2\.2\.2 is published, created with the ZIP/)
       assert.match(logged(), /Uploaded give-gift-aid\.zip as 11111111/)
+      assert.match(logged(), /Took the version header out of the changelog/)
     })
 
     it('sends the changelog file instead of what Herald read from the ZIP', async (t) => {
