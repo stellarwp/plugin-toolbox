@@ -141,7 +141,8 @@ downloading.
 
 The key is a Herald API key of scope `ci`. That scope can upload ZIPs and create, read and update
 versions, and nothing else: it cannot delete a version or touch products, brands or other keys.
-Herald's `docs/github-actions.md` says how to create one.
+Herald's [GitHub Actions guide](https://github.com/stellarwp/herald/blob/e324034b3f18acc4c2ea806ac7d5ee2fdd6f0870/docs/github-actions.md#1-create-a-ci-api-key)
+says how to create one.
 
 With `status: published`, the version is live in Herald when the step ends, with no second click
 there. So whoever can start the deploy can publish. On GitHub, starting a workflow by hand
