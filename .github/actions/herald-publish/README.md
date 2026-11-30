@@ -81,6 +81,25 @@ The changelog file holds entries only, with no version and no date:
 Herald shows the field as it is, and a header in it breaks the page the changelog appears on. The
 action refuses a file with a line that is not an entry.
 
+A repository that writes its changelog with the
+[changelogger](https://github.com/stellarwp/changelogger) gets the file from it. The command prints
+the entries of one version, without the header, in the form above:
+
+```yaml
+- name: Write the changelog entries of this version to a file
+  env:
+    VERSION: ${{ inputs.version }}
+  run: npx @stellarwp/changelogger get-changelog-contents --version="$VERSION" > herald-changelog.txt
+
+- uses: stellarwp/plugin-toolbox/.github/actions/herald-publish@v1
+  with:
+    # ...
+    changelog-file: herald-changelog.txt
+```
+
+Write the version with `=`. With a space (`--version 4.17.0`), the command prints the changelogger's
+own version instead of the entries.
+
 ## Outputs
 
 | Output | What it is |
