@@ -1,13 +1,17 @@
 'use strict'
 
 /**
- * Publishes a plugin ZIP to Herald, the service customers download paid plugins from: uploads the
- * ZIP, creates the version when the product does not have it yet, then points the version at the
- * ZIP and sets its status, release date and changelog.
+ * Publishes a plugin ZIP to Herald, the service customers download paid plugins from. It uploads
+ * the ZIP and creates the version when the product does not have it yet. It then points the version
+ * at the ZIP and sets its status.
  *
  * It is what a person does by hand in the Herald dashboard for a paid release: New Version, Upload
- * new, the release date and the changelog, Create, then Publish. A deploy workflow runs it after the
- * build and before release-publish, so a failed upload leaves no GitHub release behind.
+ * new, check the changelog and the release date, Create, then Publish. A deploy workflow runs it
+ * after the build and before release-publish, so a failed upload leaves no GitHub release behind.
+ *
+ * Herald fills the changelog and the release date of a new version from the entry of that version
+ * in the ZIP's readme.txt. The action keeps both, takes the version header out of the changelog,
+ * and gives today's date to a version Herald found none for.
  *
  * Running it again for the same version is safe: the version is updated, never created twice, and a
  * ZIP Herald already holds is reused.
@@ -224,29 +228,28 @@ function readChangelogFile(input, cwd) {
 }
 
 /**
- * Reads the `release-date` input.
+ * Takes the version headers out of a changelog Herald filled from the ZIP's readme.txt.
  *
- * @param {string} date The input value, as `YYYY-MM-DD`.
+ * Herald writes the entry it found as `= 4.17.0 | 2026-11-25 =` followed by the entries. The
+ * changelog field takes entries only, so the header line goes and the entries stay as they are.
  *
- * @throws {Error} When it is not a calendar date in that form.
+ * @param {*} changelog The changelog of the version, as Herald answered it.
  *
- * @returns {string|null} The date as Herald takes it, or null when the input is empty.
+ * @returns {string|null} The changelog without header lines, or null when there is nothing to
+ *                        change: no changelog, no header in it, or nothing but headers.
  */
-function readReleaseDate(date) {
-  const trimmed = String(date ?? '').trim()
-
-  if (trimmed === '') {
+function entriesOnly(changelog) {
+  if (typeof changelog !== 'string' || changelog.trim() === '') {
     return null
   }
 
-  const iso = `${trimmed}T00:00:00Z`
-  const parsed = /^\d{4}-\d{2}-\d{2}$/.test(trimmed) ? new Date(iso) : null
+  const kept = changelog
+    .split(/\r?\n/)
+    .filter((line) => !/^=.*=$/.test(line.trim()))
+    .join('\n')
+    .trim()
 
-  if (parsed === null || Number.isNaN(parsed.getTime()) || parsed.toISOString().slice(0, 10) !== trimmed) {
-    throw new Error(`release-date '${trimmed}' is not a date as YYYY-MM-DD. ${NOTHING}`)
-  }
-
-  return iso
+  return kept === '' || kept === changelog.trim() ? null : kept
 }
 
 /**
@@ -273,8 +276,9 @@ function readApiKey(key) {
 }
 
 /**
- * Sends one request to Herald and reads the answer, without throwing: a request that got no answer
- * comes back with status 0, so each caller can say what was already written when it failed.
+ * Sends one request to Herald and reads the answer, without throwing. A request that got no answer,
+ * or whose answer could not be read, comes back with status 0, so each caller can say what was
+ * already written when it failed.
  *
  * A redirect is refused rather than followed. It would send the key to another address, and a
  * redirected POST loses its body.
@@ -309,7 +313,13 @@ async function send({ fetch, url, method = 'GET', apiKey, json, form, timeout = 
     return { status: 0, data: null, reason: error.cause?.message ?? error.message }
   }
 
-  const text = await response.text()
+  let text
+  try {
+    text = await response.text()
+  } catch (error) {
+    return { status: 0, data: null, reason: error.cause?.message ?? error.message }
+  }
+
   let data = null
   try {
     data = text === '' ? null : JSON.parse(text)
@@ -329,6 +339,18 @@ async function send({ fetch, url, method = 'GET', apiKey, json, form, timeout = 
  */
 function failure(answer) {
   return answer.status === 0 ? `no answer: ${answer.reason}` : `HTTP ${answer.status}: ${answer.reason}`
+}
+
+/**
+ * Whether a failed write may have been applied all the same: Herald did not answer, or answered
+ * with a server error. A refusal (4xx) wrote nothing.
+ *
+ * @param {{status: number}} answer What `send` returned.
+ *
+ * @returns {boolean} True when what Herald holds is not known.
+ */
+function unconfirmed(answer) {
+  return answer.status === 0 || answer.status >= 500
 }
 
 /**
@@ -381,11 +403,13 @@ async function uploadZip({ fetch, base, apiKey, zip }) {
  * @param {object}   options.env   The environment the action manifest put its inputs in.
  * @param {Function} options.fetch The fetch to use, the runtime's by default.
  * @param {string}   options.cwd   The checkout, the working directory by default.
- * @param {Date}     options.now   The current time, for the release date of a new version.
+ * @param {Date}     options.now   The current time, for the release date of a version with none.
  *
- * @throws {Error} When an input is wrong, the ZIP holds another version, or Herald refuses a call.
+ * @throws {Error} When an input is wrong, the ZIP holds another version, Herald refuses a call, or
+ *                 its answer to the update shows another status or another ZIP.
  *
- * @returns {Promise<void>} Resolves once the version points at the ZIP, in the status asked for.
+ * @returns {Promise<void>} Resolves once Herald confirms the version points at the ZIP, in the
+ *                          status asked for.
  */
 async function runHeraldPublish({ core, env, fetch = globalThis.fetch, cwd = process.cwd(), now = new Date() }) {
   const version = validateVersion(env.INPUT_VERSION)
@@ -394,7 +418,6 @@ async function runHeraldPublish({ core, env, fetch = globalThis.fetch, cwd = pro
   const status = readStatus(env.INPUT_STATUS)
   const zip = readZip(env.INPUT_ZIP, cwd)
   const changelog = readChangelogFile(env.INPUT_CHANGELOG_FILE, cwd)
-  const releaseDate = readReleaseDate(env.INPUT_RELEASE_DATE)
   const apiKey = readApiKey(env.INPUT_API_KEY)
   core.setSecret(apiKey)
 
@@ -424,25 +447,32 @@ async function runHeraldPublish({ core, env, fetch = globalThis.fetch, cwd = pro
     throw new Error(`Reading ${product} ${version} in Herald failed (${failure(found)}). ${stored}`)
   }
 
+  // What Herald holds for the version: read above, or answered by the create below. Null when
+  // another run created it in between, and nothing is known about it.
+  let current = found.status === 200 ? found.data : null
   let created = false
   if (found.status === 404) {
-    // A new version starts as a draft whatever is sent, so the status goes in the update below.
-    const answer = await send({
-      fetch,
-      url: versions,
-      method: 'POST',
-      apiKey,
-      json: { version, zip_id: uploaded.id, release_date: releaseDate ?? `${now.toISOString().slice(0, 10)}T00:00:00Z` },
-    })
+    // Only the version and the ZIP: Herald fills the changelog and the release date from the entry
+    // of this version in the ZIP's readme.txt, and a date sent here would replace the readme's.
+    const answer = await send({ fetch, url: versions, method: 'POST', apiKey, json: { version, zip_id: uploaded.id } })
 
     // Two runs for one version: the other created it between the read and this call.
     const raced = answer.status === 400 && /already exists/i.test(answer.reason)
     if (answer.status !== 201 && !raced) {
-      throw new Error(`Creating ${product} ${version} in Herald failed (${failure(answer)}). ${stored}`)
+      const left = unconfirmed(answer)
+        ? `Herald may have created the version all the same: run it again, and a version found there is updated. The ZIP is in Herald as ${uploaded.id}.`
+        : stored
+      throw new Error(`Creating ${product} ${version} in Herald failed (${failure(answer)}). ${left}`)
     }
 
     created = answer.status === 201
+    current = created ? answer.data : null
   }
+
+  // The changelog field takes entries only. Without a file, the header Herald wrote above the
+  // entries it read from the ZIP goes; a changelog that holds entries only is left alone.
+  const entries = changelog ?? entriesOnly(current?.changelog)
+  const undated = current !== null && !current?.release_date
 
   // One call for the ZIP, the status and the rest: Herald writes them together, so a refused
   // update never leaves the version published with the old ZIP.
@@ -454,27 +484,38 @@ async function runHeraldPublish({ core, env, fetch = globalThis.fetch, cwd = pro
     json: {
       zip_id: uploaded.id,
       status,
-      ...(changelog === null ? {} : { changelog }),
-      ...(releaseDate === null ? {} : { release_date: releaseDate }),
+      ...(entries === null ? {} : { changelog: entries }),
+      ...(undated ? { release_date: `${now.toISOString().slice(0, 10)}T00:00:00Z` } : {}),
     },
   })
 
   if (answer.status !== 200) {
-    const left = created
-      ? `The version was created as a draft with the ZIP ${uploaded.id}; it is not ${status}.`
-      : `The version is as it was, and the ZIP ${uploaded.id} is in Herald with no version pointing at it.`
+    let left = `The version is as it was, and the ZIP ${uploaded.id} is in Herald with no version pointing at it.`
+    if (unconfirmed(answer)) {
+      left = `Herald did not confirm the update, so the version may or may not be ${status} with the ZIP ${uploaded.id}. Run it again: the version is updated, not created twice.`
+    } else if (created) {
+      left = `The version was created as a draft with the ZIP ${uploaded.id}; it is not ${status}.`
+    }
+
     throw new Error(`Updating ${product} ${version} in Herald failed (${failure(answer)}). ${left}`)
   }
 
-  const finalStatus = String(answer.data?.status ?? status)
-  core.info(`${product} ${version} is ${finalStatus} in Herald with the ZIP ${uploaded.id}.`)
+  // A 200 is not the proof: the answer has to show the status and the ZIP that were asked for.
+  if (answer.data?.status !== status || answer.data?.zip_id !== uploaded.id) {
+    throw new Error(
+      `Herald answered the update of ${product} ${version} with status '${answer.data?.status}' and the ZIP ` +
+        `${answer.data?.zip_id}, not '${status}' and ${uploaded.id}. Check the version in Herald before running it again.`
+    )
+  }
+
+  core.info(`${product} ${version} is ${status} in Herald with the ZIP ${uploaded.id}.`)
   core.setOutput('zip-id', uploaded.id)
   core.setOutput('sha256', uploaded.sha256)
-  core.setOutput('status', finalStatus)
+  core.setOutput('status', status)
   core.setOutput('created', created ? 'true' : 'false')
   await core.summary
     .addRaw(
-      `Herald: \`${product}\` ${version} is ${finalStatus}, ${created ? 'created' : 'updated'} with the ZIP \`${uploaded.id}\`` +
+      `Herald: \`${product}\` ${version} is ${status}, ${created ? 'created' : 'updated'} with the ZIP \`${uploaded.id}\`` +
         `${uploaded.sha256 === '' ? '' : ` (sha256 \`${uploaded.sha256}\`)`}.`,
       true
     )
@@ -489,7 +530,6 @@ module.exports = {
   readStatus,
   readZip,
   readChangelogFile,
-  readReleaseDate,
+  entriesOnly,
   readApiKey,
-  NOTHING,
 }

@@ -13,7 +13,7 @@ const {
   readStatus,
   readZip,
   readChangelogFile,
-  readReleaseDate,
+  entriesOnly,
   readApiKey,
 } = require('../../../.github/actions/herald-publish/herald-publish.js')
 const { coreWithOutputs, recordingFetch } = require('../../support/actions.js')
@@ -37,14 +37,26 @@ const ZIP_RECORD = {
   meta: { kind: 'plugin', top_dir: 'give-gift-aid', main_file: 'give-gift-aid/give-gift-aid.php', version: '2.2.2' },
 }
 
-/** The time the tests run at, for the release date of a new version. */
+/**
+ * The version Herald answers a create with. It fills the changelog and the release date from the
+ * entry of that version in the ZIP's readme.txt, and the changelog comes with a header line.
+ */
+const CREATED = {
+  version: '2.2.2',
+  status: 'draft',
+  zip_id: ZIP_ID,
+  changelog: '= 2.2.2 | 2026-11-25 =\n* Fix - One thing.\n* New - Another thing.',
+  release_date: '2026-11-25T00:00:00Z',
+}
+
+/** The time the tests run at, for the release date of a version Herald found no date for. */
 const NOW = new Date('2026-11-30T15:00:00Z')
 
 /** The rules of the common case: a new ZIP, a version the product does not have yet. */
 const FRESH = [
   { method: 'POST', path: API.upload, status: 201, body: ZIP_RECORD },
   { method: 'GET', path: API.version, status: 404, body: { error: "version '2.2.2' not found" } },
-  { method: 'POST', path: API.versions, status: 201, body: { version: '2.2.2', status: 'draft', zip_id: ZIP_ID } },
+  { method: 'POST', path: API.versions, status: 201, body: CREATED },
   { method: 'PATCH', path: API.version, body: { version: '2.2.2', status: 'published', zip_id: ZIP_ID } },
 ]
 
@@ -63,7 +75,6 @@ function publishEnv(overrides = {}) {
     INPUT_ZIP: 'give-gift-aid.zip',
     INPUT_STATUS: '',
     INPUT_CHANGELOG_FILE: '',
-    INPUT_RELEASE_DATE: '',
     INPUT_API_KEY: 'herald-ci-key',
     ...overrides,
   }
@@ -87,25 +98,36 @@ function checkoutWith(files = {}) {
 }
 
 /**
- * A recording fetch that also keeps the headers of each request.
+ * A recording fetch that also keeps the options of each request.
  *
  * @param {object[]} rules Passed to recordingFetch.
  *
- * @returns {{fetch: Function, requests: object[], headers: object[]}} The fetch and what it recorded.
+ * @returns {{fetch: Function, requests: object[], sent: object[]}} The fetch and what it recorded.
  */
 function heraldFetch(rules) {
   const { fetch, requests } = recordingFetch(rules)
-  const headers = []
+  const sent = []
 
   return {
     fetch: (url, options = {}) => {
-      headers.push(options.headers)
+      sent.push(options)
 
       return fetch(url, options)
     },
     requests,
-    headers,
+    sent,
   }
+}
+
+/**
+ * The rules of a version Herald answers the create with, and the update that publishes it.
+ *
+ * @param {object} created Fields to change in what the create answers.
+ *
+ * @returns {object[]} The rules.
+ */
+function freshWith(created) {
+  return [FRESH[0], FRESH[1], { method: 'POST', path: API.versions, status: 201, body: { ...CREATED, ...created } }, FRESH[3]]
 }
 
 /**
@@ -181,11 +203,16 @@ describe('herald-publish', () => {
       assert.throws(() => readChangelogFile('missing.txt', cwd), /is not a file in the checkout/)
     })
 
-    it('reads a release date and refuses one that is not a calendar date', () => {
-      assert.strictEqual(readReleaseDate('2026-11-25'), '2026-11-25T00:00:00Z')
-      assert.strictEqual(readReleaseDate(''), null)
-      assert.throws(() => readReleaseDate('2026-02-30'), /is not a date as YYYY-MM-DD/)
-      assert.throws(() => readReleaseDate('25/11/2026'), /is not a date as YYYY-MM-DD/)
+    it('takes the version header out of a changelog and keeps the entries', () => {
+      assert.strictEqual(entriesOnly('= 2.2.2 | 2026-11-25 =\r\n* Fix - One thing.\r\n* New - Another thing.'), '* Fix - One thing.\n* New - Another thing.')
+      assert.strictEqual(entriesOnly('= 2.2.2 =\n\n* Fix - One thing.'), '* Fix - One thing.')
+    })
+
+    it('has nothing to change in a changelog with no header, with headers only, or with no text', () => {
+      assert.strictEqual(entriesOnly('* Fix - One thing.'), null)
+      assert.strictEqual(entriesOnly('= 2.2.2 | 2026-11-25 ='), null)
+      assert.strictEqual(entriesOnly(''), null)
+      assert.strictEqual(entriesOnly(undefined), null)
     })
 
     it('refuses a missing key and one with whitespace inside', () => {
@@ -209,7 +236,7 @@ describe('herald-publish', () => {
   describe('a version the product does not have yet', () => {
     it('uploads the ZIP, creates the version and publishes it', async (t) => {
       const { core, outputs, summary, logged } = await coreWithOutputs(t)
-      const { fetch, requests, headers } = heraldFetch(FRESH)
+      const { fetch, requests, sent } = heraldFetch(FRESH)
 
       await runHeraldPublish({ core, env: publishEnv(), fetch, cwd: checkoutWith(), now: NOW })
 
@@ -220,34 +247,55 @@ describe('herald-publish', () => {
         'PATCH /api/v1/products/gift-aid/versions/2.2.2',
       ])
       assert.strictEqual(requests[0].body.get('file').name, 'give-gift-aid.zip')
-      assert.deepStrictEqual(requests[2].body, { version: '2.2.2', zip_id: ZIP_ID, release_date: '2026-11-30T00:00:00Z' })
-      assert.deepStrictEqual(requests[3].body, { zip_id: ZIP_ID, status: 'published' })
-      assert.ok(headers.every((sent) => sent.authorization === 'Bearer herald-ci-key'))
+      assert.deepStrictEqual(requests[2].body, { version: '2.2.2', zip_id: ZIP_ID })
+      assert.deepStrictEqual(requests[3].body, {
+        zip_id: ZIP_ID,
+        status: 'published',
+        changelog: '* Fix - One thing.\n* New - Another thing.',
+      })
+      assert.ok(sent.every((options) => options.headers.authorization === 'Bearer herald-ci-key'))
+      assert.ok(sent.every((options) => options.redirect === 'error'))
       assert.deepStrictEqual(outputs(), { 'zip-id': ZIP_ID, sha256: SHA256, status: 'published', created: 'true' })
       assert.match(summary(), /`gift-aid` 2\.2\.2 is published, created with the ZIP/)
       assert.match(logged(), /Uploaded give-gift-aid\.zip as 11111111/)
     })
 
-    it('sends the changelog and the release date it was given', async (t) => {
-      const { core } = await coreWithOutputs(t)
-      const { fetch, requests } = heraldFetch(FRESH)
-      const cwd = checkoutWith({ 'entries.txt': '* Fix - One thing.\n' })
+    it('sends the changelog file instead of what Herald read from the ZIP', async (t) => {
+      const { core, outputs } = await coreWithOutputs(t)
+      const { fetch, requests } = heraldFetch([
+        ...FRESH.slice(0, 3),
+        { method: 'PATCH', path: API.version, body: { version: '2.2.2', status: 'review', zip_id: ZIP_ID } },
+      ])
+      const cwd = checkoutWith({ 'entries.txt': '* Fix - From the file.\n' })
 
       await runHeraldPublish({
         core,
-        env: publishEnv({ INPUT_CHANGELOG_FILE: 'entries.txt', INPUT_RELEASE_DATE: '2026-11-25', INPUT_STATUS: 'review' }),
+        env: publishEnv({ INPUT_CHANGELOG_FILE: 'entries.txt', INPUT_STATUS: 'review' }),
         fetch,
         cwd,
         now: NOW,
       })
 
-      assert.strictEqual(requests[2].body.release_date, '2026-11-25T00:00:00Z')
-      assert.deepStrictEqual(requests[3].body, {
-        zip_id: ZIP_ID,
-        status: 'review',
-        changelog: '* Fix - One thing.',
-        release_date: '2026-11-25T00:00:00Z',
-      })
+      assert.deepStrictEqual(requests[3].body, { zip_id: ZIP_ID, status: 'review', changelog: '* Fix - From the file.' })
+      assert.strictEqual(outputs().status, 'review')
+    })
+
+    it('gives today as the release date when Herald found none in the ZIP', async (t) => {
+      const { core } = await coreWithOutputs(t)
+      const { fetch, requests } = heraldFetch(freshWith({ changelog: '', release_date: null }))
+
+      await runHeraldPublish({ core, env: publishEnv(), fetch, cwd: checkoutWith(), now: NOW })
+
+      assert.deepStrictEqual(requests[3].body, { zip_id: ZIP_ID, status: 'published', release_date: '2026-11-30T00:00:00Z' })
+    })
+
+    it('leaves a changelog that already holds entries only', async (t) => {
+      const { core } = await coreWithOutputs(t)
+      const { fetch, requests } = heraldFetch(freshWith({ changelog: '* Fix - One thing.' }))
+
+      await runHeraldPublish({ core, env: publishEnv(), fetch, cwd: checkoutWith(), now: NOW })
+
+      assert.deepStrictEqual(requests[3].body, { zip_id: ZIP_ID, status: 'published' })
     })
 
     it('goes on to the update when another run created the version first', async (t) => {
@@ -267,11 +315,11 @@ describe('herald-publish', () => {
   })
 
   describe('a version the product already has', () => {
-    it('updates it without creating another, and leaves its release date alone', async (t) => {
+    it('updates it without creating another, and leaves its release date and changelog alone', async (t) => {
       const { core, outputs, summary } = await coreWithOutputs(t)
       const { fetch, requests } = heraldFetch([
         FRESH[0],
-        { method: 'GET', path: API.version, body: { version: '2.2.2', status: 'published', zip_id: 'older-zip' } },
+        { method: 'GET', path: API.version, body: { ...CREATED, status: 'published', zip_id: 'older-zip', changelog: '* Fix - One thing.' } },
         FRESH[3],
       ])
 
@@ -291,13 +339,18 @@ describe('herald-publish', () => {
       const { core, outputs, logged } = await coreWithOutputs(t)
       const { fetch, requests } = heraldFetch([
         { method: 'POST', path: API.upload, status: 400, body: { error: `a ZIP with this content already exists (id: ${ZIP_ID})` } },
-        { method: 'GET', path: API.version, body: { version: '2.2.2', status: 'draft', zip_id: ZIP_ID } },
+        { method: 'GET', path: API.version, body: CREATED },
         FRESH[3],
       ])
 
       await runHeraldPublish({ core, env: publishEnv(), fetch, cwd: checkoutWith(), now: NOW })
 
-      assert.deepStrictEqual(requests[2].body, { zip_id: ZIP_ID, status: 'published' })
+      // The draft a failed run left behind still has the header Herald wrote: it goes now.
+      assert.deepStrictEqual(requests[2].body, {
+        zip_id: ZIP_ID,
+        status: 'published',
+        changelog: '* Fix - One thing.\n* New - Another thing.',
+      })
       assert.deepStrictEqual(outputs(), { 'zip-id': ZIP_ID, sha256: '', status: 'published', created: 'false' })
       assert.match(logged(), /already holds give-gift-aid\.zip as 11111111.*reusing it/)
     })
@@ -340,6 +393,55 @@ describe('herald-publish', () => {
       )
     })
 
+    it('says no version changed when the read of the version fails', async (t) => {
+      const { core } = await coreWithOutputs(t)
+      const { fetch, requests } = heraldFetch([FRESH[0], { method: 'GET', path: API.version, status: 500, body: { error: 'database error' } }])
+
+      await assert.rejects(
+        runHeraldPublish({ core, env: publishEnv(), fetch, cwd: checkoutWith(), now: NOW }),
+        /Reading gift-aid 2\.2\.2 in Herald failed \(HTTP 500: database error\)\. The ZIP is in Herald as 11111111.*no version of gift-aid was changed/
+      )
+      assert.strictEqual(requests.length, 2)
+    })
+
+    it('does not say the version is missing when the create got no answer', async (t) => {
+      const { core } = await coreWithOutputs(t)
+      const recorded = heraldFetch(FRESH.slice(0, 2))
+      const fetch = (url, options = {}) => {
+        if (options.method === 'POST' && url === API.versions) {
+          throw new TypeError('fetch failed', { cause: new Error('socket hang up') })
+        }
+
+        return recorded.fetch(url, options)
+      }
+
+      await assert.rejects(
+        runHeraldPublish({ core, env: publishEnv(), fetch, cwd: checkoutWith(), now: NOW }),
+        (error) => {
+          assert.match(error.message, /Creating gift-aid 2\.2\.2 in Herald failed \(no answer: socket hang up\)/)
+          assert.match(error.message, /may have created the version/)
+          assert.doesNotMatch(error.message, /no version of gift-aid was changed/)
+
+          return true
+        }
+      )
+    })
+
+    it('treats an answer whose body cannot be read as no answer', async (t) => {
+      const { core } = await coreWithOutputs(t)
+      const fetch = async () => ({
+        status: 201,
+        text: async () => {
+          throw new TypeError('terminated')
+        },
+      })
+
+      await assert.rejects(
+        runHeraldPublish({ core, env: publishEnv(), fetch, cwd: checkoutWith(), now: NOW }),
+        /Uploading give-gift-aid\.zip to Herald failed \(no answer: terminated\)/
+      )
+    })
+
     it('names the product when Herald does not have it', async (t) => {
       const { core } = await coreWithOutputs(t)
       const { fetch } = heraldFetch([
@@ -354,7 +456,7 @@ describe('herald-publish', () => {
       )
     })
 
-    it('says a new version stayed a draft when the update is refused', async (t) => {
+    it('does not say what the version holds when the update gets a server error', async (t) => {
       const { core, outputs } = await coreWithOutputs(t)
       const { fetch } = heraldFetch([
         ...FRESH.slice(0, 3),
@@ -363,7 +465,40 @@ describe('herald-publish', () => {
 
       await assert.rejects(
         runHeraldPublish({ core, env: publishEnv(), fetch, cwd: checkoutWith(), now: NOW }),
-        /Updating gift-aid 2\.2\.2 in Herald failed \(HTTP 500: database error\)\. The version was created as a draft.*it is not published/
+        (error) => {
+          assert.match(error.message, /Updating gift-aid 2\.2\.2 in Herald failed \(HTTP 500: database error\)/)
+          assert.match(error.message, /did not confirm the update/)
+          assert.doesNotMatch(error.message, /it is not published|is as it was/)
+
+          return true
+        }
+      )
+      assert.deepStrictEqual(outputs(), {})
+    })
+
+    it('says a new version stayed a draft when Herald refuses the update', async (t) => {
+      const { core } = await coreWithOutputs(t)
+      const { fetch } = heraldFetch([
+        ...FRESH.slice(0, 3),
+        { method: 'PATCH', path: API.version, status: 400, body: { error: 'changelog too long' } },
+      ])
+
+      await assert.rejects(
+        runHeraldPublish({ core, env: publishEnv(), fetch, cwd: checkoutWith(), now: NOW }),
+        /failed \(HTTP 400: changelog too long\)\. The version was created as a draft.*it is not published/
+      )
+    })
+
+    it('fails when Herald answers the update with another status', async (t) => {
+      const { core, outputs } = await coreWithOutputs(t)
+      const { fetch } = heraldFetch([
+        ...FRESH.slice(0, 3),
+        { method: 'PATCH', path: API.version, body: { version: '2.2.2', status: 'draft', zip_id: ZIP_ID } },
+      ])
+
+      await assert.rejects(
+        runHeraldPublish({ core, env: publishEnv(), fetch, cwd: checkoutWith(), now: NOW }),
+        /Herald answered the update of gift-aid 2\.2\.2 with status 'draft'.*not 'published'/
       )
       assert.deepStrictEqual(outputs(), {})
     })
@@ -372,7 +507,7 @@ describe('herald-publish', () => {
       const { core } = await coreWithOutputs(t)
       const { fetch } = heraldFetch([
         FRESH[0],
-        { method: 'GET', path: API.version, body: { version: '2.2.2', status: 'published', zip_id: 'older-zip' } },
+        { method: 'GET', path: API.version, body: { ...CREATED, status: 'published', zip_id: 'older-zip', changelog: '* Fix - One thing.' } },
         { method: 'PATCH', path: API.version, status: 403, body: { error: 'forbidden' } },
       ])
 

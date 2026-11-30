@@ -1,13 +1,13 @@
 # herald-publish
 
 Publishes a plugin ZIP to [Herald](https://github.com/stellarwp/herald), the service customers
-download paid plugins from. It uploads the ZIP, creates the version when the product does not have
-it yet, then points the version at the ZIP and sets its status, release date and changelog.
+download paid plugins from. It uploads the ZIP and creates the version when the product does not
+have it yet. It then points the version at the ZIP and sets its status.
 
-It is what a person does by hand in the Herald dashboard for a paid release: New Version, Upload
-new, the release date and the changelog, Create, then Publish. In a deploy it runs after the build
-and before [release-publish](../release-publish/README.md), so a failed upload leaves no GitHub
-release behind:
+It is what a person does by hand in the Herald dashboard for a paid release. They click New Version,
+upload the ZIP, check the changelog and the release date, create the version and publish it. In a
+deploy the action runs after the build and before
+[release-publish](../release-publish/README.md), so a failed upload leaves no GitHub release behind:
 
 ```yaml
 - uses: stellarwp/plugin-toolbox/.github/actions/release-merge@v1
@@ -23,6 +23,7 @@ release behind:
 # Build the plugin here, from the merged commit.
 
 - uses: stellarwp/plugin-toolbox/.github/actions/herald-publish@v1
+  if: steps.merge.outputs.already-published == 'no'
   with:
     herald-url: ${{ vars.HERALD_URL }}
     product: my-plugin
@@ -43,8 +44,7 @@ product has to exist: the action creates versions, never products.
 
 ## What it does
 
-1. Checks every input before any call: the address, the slug, the version, the status, the ZIP and
-   the changelog file.
+1. Checks every input before any call.
 2. Uploads the ZIP (`POST /api/v1/zips/upload`). Herald stores it, computes its SHA-256 and reads the
    plugin header inside.
 3. Compares the version Herald read from the ZIP with `version`, and stops when they differ. A ZIP of
@@ -52,53 +52,59 @@ product has to exist: the action creates versions, never products.
 4. Reads the version of the product (`GET /api/v1/products/{product}/versions/{version}`) and
    creates it when it is missing (`POST /api/v1/products/{product}/versions`). A new version is a
    draft.
-5. Updates the version in one call (`PATCH` on the same address): the ZIP, the status, and the
-   changelog and the release date when they were given. Herald writes them together, so a refused
+5. Updates the version in one call (`PATCH` on the same address): the ZIP, the status and, when they
+   need a change, the changelog and the release date. Herald writes them together, so a refused
    update never leaves the version published with the old ZIP.
+6. Checks that Herald's answer shows the status and the ZIP it asked for, and fails when it does
+   not.
 
 The run log and the job summary show the ZIP id and its SHA-256.
 
-## Inputs
+## The changelog and the release date
 
-| Input | Required | Default | What it is |
-|---|---|---|---|
-| `herald-url` | yes | | The address of the Herald instance. HTTPS only. |
-| `product` | yes | | The slug of the product in Herald. |
-| `version` | yes | | The version being released: three or four numeric parts. |
-| `zip` | yes | | The build to upload, a `.zip` path relative to the checkout. |
-| `status` | no | `published` | `draft`, `review` or `published`. Only a published version is served to customers. |
-| `changelog-file` | no | | A file with the entries of this version, one per line, each starting with `* `. Empty keeps the changelog Herald has. |
-| `release-date` | no | | `YYYY-MM-DD`. Empty gives a new version today's date in UTC and leaves an existing version's date alone. |
-| `api-key` | yes | | A Herald API key of scope `ci`, from a secret. |
+Herald fills both for a new version, from the entry of that version in the `readme.txt` inside the
+ZIP. The action sends neither when it creates the version, and then makes two corrections:
 
-The changelog file holds entries only, with no version and no date:
+- **The changelog.** Herald writes the entry with a header line above it, such as
+  `= 4.17.0 | 2026-11-25 =`. The changelog field takes entries only, and a header in it can break the
+  page the changelog appears on. The action takes the header line out and keeps the entries.
+- **The release date.** A version Herald found no date for gets today's date in UTC.
+
+A version that already has entries only, or already has a date, is left as it is.
+
+To send another changelog, pass `changelog-file`: a file with the entries of this version, one per
+line, with no version and no date. The action refuses a file with a line that is not an entry.
 
 ```text
 * Fix - Resolved an error when the fee is disabled for the gateway.
 * New - Added a setting for the maximum fee.
 ```
 
-Herald shows the field as it is, and a header in it breaks the page the changelog appears on. The
-action refuses a file with a line that is not an entry.
-
 A repository that writes its changelog with the
-[changelogger](https://github.com/stellarwp/changelogger) gets the file from it. The command prints
-the entries of one version, without the header, in the form above:
+[changelogger](https://github.com/stellarwp/changelogger) can get that file from it. The command
+prints the entries of one version, without the header:
 
 ```yaml
 - name: Write the changelog entries of this version to a file
   env:
     VERSION: ${{ inputs.version }}
   run: npx @stellarwp/changelogger get-changelog-contents --version="$VERSION" > herald-changelog.txt
-
-- uses: stellarwp/plugin-toolbox/.github/actions/herald-publish@v1
-  with:
-    # ...
-    changelog-file: herald-changelog.txt
 ```
 
 Write the version with `=`. With a space (`--version 4.17.0`), the command prints the changelogger's
 own version instead of the entries.
+
+## Inputs
+
+| Input | Required | Default | What it is |
+|---|---|---|---|
+| `herald-url` | yes | | The address of the Herald instance. HTTPS, or plain HTTP for `localhost`. |
+| `product` | yes | | The slug of the product in Herald. |
+| `version` | yes | | The version being released: three or four numeric parts. |
+| `zip` | yes | | The build to upload, a `.zip` path relative to the checkout. |
+| `status` | no | `published` | `draft`, `review` or `published`. Only a published version is served to customers. |
+| `changelog-file` | no | | A file with the entries of this version. Empty keeps what Herald read from the ZIP, without the header. |
+| `api-key` | yes | | A Herald API key of scope `ci`, from a secret. |
 
 ## Outputs
 
@@ -121,8 +127,15 @@ A run can be repeated after a late failure, for the same version:
 - **Another run created the version in between.** The create is refused as a duplicate, and the
   action goes on to the update.
 
-When a step fails, the error says what Herald holds at that point: nothing, the ZIP with no version
-pointing at it, or a new version left as a draft.
+When a step fails, the error says what Herald holds at that point. That is nothing, the ZIP with no
+version pointing at it, or a new version left as a draft. When Herald did not answer a write, or
+answered with a server error, the error says that what Herald holds is not known.
+
+Skip the step for a version whose GitHub release already exists, as the example at the top does with
+release-merge's
+[`already-published`](../release-merge/README.md#outputs) output. The rerun of a published version
+builds the ZIP again, and without the condition it would replace a ZIP customers are already
+downloading.
 
 ## The key, and who can publish
 
@@ -132,9 +145,9 @@ Herald's `docs/github-actions.md` says how to create one.
 
 With `status: published`, the version is live in Herald when the step ends, with no second click
 there. So whoever can start the deploy can publish. On GitHub, starting a workflow by hand
-[needs write access to the repository](https://docs.github.com/en/actions/how-tos/manage-workflow-runs/manually-run-a-workflow):
-keep that access to the people who release and to the app that dispatches for the release
-dashboard, where the review and the QA approval come before the deploy.
+[needs write access to the repository](https://docs.github.com/en/actions/how-tos/manage-workflow-runs/manually-run-a-workflow).
+Keep that access to the people who release and to the app that dispatches for the release dashboard.
+The review and the QA approval happen there, before the deploy.
 
 How much more to add is each repository's choice:
 
@@ -147,7 +160,7 @@ How much more to add is each repository's choice:
 
 - **The Portal's catalogue.** `software.liquidweb.com` copies the latest published version from
   Herald once a day
-  ([`SyncService.php`](https://github.com/stellarwp/software.liquidweb.com/blob/develop/content/themes/commerce-portal-theme/src/SLW/CommercePortal/CatalogFeature/SyncService.php)).
+  ([`SyncService.php`](https://github.com/stellarwp/software.liquidweb.com/blob/82dd6de40ec9253afef2cf227ba250f7d961829f/content/themes/commerce-portal-theme/src/SLW/CommercePortal/CatalogFeature/SyncService.php#L18-L53)).
   To show a release there at once, an administrator clicks **Sync All From Herald** and then
   **Flush Catalog Cache** under Products → Catalog Features.
 - **Customers on legacy licenses.** They do not get updates through Herald. The release to the

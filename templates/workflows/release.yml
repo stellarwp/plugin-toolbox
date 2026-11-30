@@ -85,8 +85,10 @@ jobs:
 
       # For a product sold through Herald: upload the build and publish the version there before the
       # GitHub release, so a failed upload leaves no release behind. As a secret of the environment
-      # above, the key is read only by a run that environment accepts.
+      # above, the key is read only by a run that environment accepts. The condition skips the rerun
+      # of a version already published, which would replace a ZIP customers are downloading.
       # - uses: stellarwp/plugin-toolbox/.github/actions/herald-publish@v1
+      #   if: steps.merge.outputs.already-published == 'no'
       #   with:
       #     herald-url: ${{ vars.HERALD_URL }}
       #     product: my-plugin
