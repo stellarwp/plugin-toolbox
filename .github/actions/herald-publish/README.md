@@ -52,17 +52,18 @@ product has to exist: the action creates versions, never products.
 4. Uploads the ZIP (`POST /api/v1/zips/upload`). Herald stores it and computes its SHA-256.
 5. Creates the version when it is missing (`POST /api/v1/products/{product}/versions`). A new
    version is a draft.
-6. Updates the version in one call (`PATCH` on the address of step 3): the ZIP, the status and, when
-   they need a change, the changelog and the release date. Herald writes them together, so a refused
-   update never leaves the version published with the old ZIP.
+6. Updates the version in one call, a `PATCH` on the address of step 3. It sends the ZIP, the status
+   and, when they need a change, the changelog and the release date. Herald writes them together, so
+   a refused update never leaves the version published with the old ZIP.
 7. Checks that Herald's answer shows the status and the ZIP it asked for, and fails when it does
    not.
 
 The run log and the job summary show the ZIP id and its SHA-256.
 
-The version of step 2 is read as WordPress finds it: in a `.php` right inside the top folder with a
-`Plugin Name` header, or in the `style.css` of a theme. When the action cannot read it, the check
-falls to what Herald read from the ZIP in step 4. When neither can, the run goes on with a warning.
+The version of step 2 is read where WordPress finds it. That is a `.php` right inside the top folder
+with a `Plugin Name` header, or the `style.css` of a theme. When the action cannot read it, the
+check falls to what Herald read from the ZIP in step 4. When neither can, the run goes on with a
+warning.
 
 ## The changelog and the release date
 
