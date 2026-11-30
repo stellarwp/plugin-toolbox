@@ -1,0 +1,92 @@
+# Publishes a plugin ZIP to Herald, the service customers download paid plugins from: uploads the ZIP,
+# creates the version when the product does not have it yet, then points the version at the ZIP and
+# sets its status, release date and changelog. What a person does by hand in the Herald dashboard
+# for a paid release, as one step of the deploy.
+#
+# The logic lives in herald-publish.js, run by actions/github-script, so there is no dependency to
+# install and nothing to build. The calls go to Herald's API, not GitHub's; the checkout is only
+# read, for the ZIP and the changelog file.
+name: Herald publish
+description: Uploads a plugin ZIP to Herald and publishes it as a version of a product
+
+inputs:
+  herald-url:
+    description: >-
+      The address of the Herald instance, e.g. `https://herald.example.com`. HTTPS only: the API key
+      goes in every request.
+    required: true
+  product:
+    description: 'The slug of the product in Herald, as its Products page shows it.'
+    required: true
+  version:
+    description: >-
+      The version being released: three or four numeric parts, such as 4.17.0 or 4.17.0.1. A version
+      the product already has is updated, so a run can be repeated after a late failure. A ZIP whose
+      plugin header holds another version is refused.
+    required: true
+  zip:
+    description: 'The build to upload: the path of a `.zip`, relative to the checkout.'
+    required: true
+  status:
+    description: >-
+      The state the version is left in: `draft`, `review` or `published`. Only a published version
+      is served to customers.
+    required: false
+    default: 'published'
+  changelog-file:
+    description: >-
+      A file in the checkout with the changelog entries of this version, one per line, each starting
+      with `* `. No version and no date: Herald shows the field as it is. When empty, the changelog
+      Herald has for the version is kept.
+    required: false
+    default: ''
+  release-date:
+    description: >-
+      The release date, as `YYYY-MM-DD`. When empty, a new version gets today's date in UTC and an
+      existing version keeps its own.
+    required: false
+    default: ''
+  api-key:
+    description: >-
+      A Herald API key of scope `ci`, from a secret. That scope can upload ZIPs and create, read and
+      update versions, and nothing else.
+    required: true
+
+outputs:
+  zip-id:
+    description: 'The id of the ZIP record in Herald.'
+    value: ${{ steps.publish.outputs.zip-id }}
+  sha256:
+    description: 'The SHA-256 Herald computed for the ZIP. Empty when Herald already held the same bytes.'
+    value: ${{ steps.publish.outputs.sha256 }}
+  status:
+    description: 'The status the version was left in.'
+    value: ${{ steps.publish.outputs.status }}
+  created:
+    description: '`true` when the version was created, `false` when it existed and was updated.'
+    value: ${{ steps.publish.outputs.created }}
+
+runs:
+  using: 'composite'
+  steps:
+    - name: Publish the ZIP to Herald
+      id: publish
+      uses: actions/github-script@v9
+      env:
+        # github-script's require() resolves against the workspace of the repository being built,
+        # not this action's directory, so the path has to be passed in.
+        ACTION_PATH: ${{ github.action_path }}
+        # Read from process.env rather than interpolated into the script, so an input is data and
+        # never part of the program.
+        INPUT_HERALD_URL: ${{ inputs.herald-url }}
+        INPUT_PRODUCT: ${{ inputs.product }}
+        INPUT_VERSION: ${{ inputs.version }}
+        INPUT_ZIP: ${{ inputs.zip }}
+        INPUT_STATUS: ${{ inputs.status }}
+        INPUT_CHANGELOG_FILE: ${{ inputs.changelog-file }}
+        INPUT_RELEASE_DATE: ${{ inputs.release-date }}
+        INPUT_API_KEY: ${{ inputs.api-key }}
+      with:
+        script: |
+          const { runHeraldPublish } = require(`${process.env.ACTION_PATH}/herald-publish.js`)
+          await runHeraldPublish({ core, env: process.env })

@@ -83,6 +83,17 @@ jobs:
           ref: ${{ steps.merge.outputs.base-sha }}
           persist-credentials: false
 
+      # For a product sold through Herald: upload the build and publish the version there before the
+      # GitHub release, so a failed upload leaves no release behind. As a secret of the environment
+      # above, the key is read only by a run that environment accepts.
+      # - uses: stellarwp/plugin-toolbox/.github/actions/herald-publish@v1
+      #   with:
+      #     herald-url: ${{ vars.HERALD_URL }}
+      #     product: my-plugin
+      #     version: ${{ inputs.version }}
+      #     zip: build/my-plugin.zip
+      #     api-key: ${{ secrets.HERALD_API_KEY }}
+
       - uses: stellarwp/plugin-toolbox/.github/actions/release-publish@v1
         id: release
         with:
