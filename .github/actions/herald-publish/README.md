@@ -5,8 +5,9 @@ download paid plugins from. It uploads the ZIP and creates the version when the 
 have it yet. It then points the version at the ZIP and sets its status.
 
 It is what a person does by hand in the Herald dashboard for a paid release. They click New Version,
-upload the ZIP, check the changelog and the release date, create the version and publish it. In a
-deploy the action runs after the build and before
+upload the ZIP, check the changelog and the release date, create the version and publish it.
+
+In a deploy, the action runs after the build and before
 [release-publish](../release-publish/README.md), so a failed upload leaves no GitHub release behind:
 
 ```yaml
@@ -40,38 +41,42 @@ deploy the action runs after the build and before
       build/my-plugin.zip
 ```
 
-Three of the values are the workflow's own:
+Each workflow sets three of these values for itself:
 
 - `herald-url` is the address of the Herald instance. The action has no default for it: the workflow
   says where the release goes.
 - `product-slug` is the slug of the product in Herald, which is not always the repository's name.
   The product has to exist: the action creates versions, never products.
-- `zip` is the file the build step wrote, as a path from the root of the checkout. The action builds
-  nothing and looks for no file, so the workflow names it. `build/my-plugin.zip` stands for wherever
-  the repository's build leaves its ZIP. It is the file release-publish gets in `files`, so Herald
-  and the GitHub release hold the same build.
+- `zip` is the path of the ZIP the build step wrote, from the root of the checkout. The action
+  builds nothing and looks for no file. `build/my-plugin.zip` is the path of this example: pass the
+  one your build writes, the same file release-publish gets in `files`.
 
 ## Setting it up
 
-Herald is set up once, and then each workflow gets the step. Step 2 needs an administrator of the
-Herald instance, the only role that sees API Keys. Creating a product in step 1 needs the
-contributor role or above.
+Herald is set up once, and then each workflow gets the step.
 
 1. **The product exists in Herald.** On the Products page, check the slug under the product's name,
-   or create the product. That slug is the `product-slug` input.
+   or create the product. That slug is the `product-slug` input. Creating a product
+   [needs the contributor role](https://github.com/stellarwp/herald/blob/e324034b3f18acc4c2ea806ac7d5ee2fdd6f0870/crates/herald-server/src/routes/products.rs#L118-L123)
+   or above.
 2. **Create a key of scope `ci`.** In Herald, open API Keys, click New API Key and choose the CI
-   scope. Copy the key: Herald shows it once.
+   scope. Copy the key: Herald
+   [shows it once](https://github.com/stellarwp/herald/blob/e324034b3f18acc4c2ea806ac7d5ee2fdd6f0870/docs/github-actions.md#1-create-a-ci-api-key).
+   Only an administrator of the Herald instance
+   [sees API Keys](https://github.com/stellarwp/herald/blob/e324034b3f18acc4c2ea806ac7d5ee2fdd6f0870/dashboard/components/layout/sidebar.tsx#L51).
 3. **Store the key as the `HERALD_API_KEY` secret.**
-   - For every repository of an organization, which is how a production key is meant to be kept: an
-     organization owner creates it under the organization's Settings → Secrets and variables →
-     Actions → New organization secret, and chooses the repositories that release to Herald. Or:
+   - **For an organization,** which is how a production key is meant to be kept. An organization
+     owner opens the organization's Settings → Secrets and variables → Actions → New organization
+     secret, and chooses the repositories that release to Herald. With the CLI:
      `gh secret set HERALD_API_KEY --org <org> --visibility selected --repos <repo>,<repo>`.
-   - For one repository, to try the step out: its Settings → Secrets and variables → Actions → New
-     repository secret. Or: `gh secret set HERALD_API_KEY -R <owner>/<repo>`.
+   - **For one repository,** to try the step out. Open its Settings → Secrets and variables →
+     Actions → New repository secret. With the CLI:
+     `gh secret set HERALD_API_KEY -R <owner>/<repo>`.
 4. **Add the step to the deploy workflow,** as in the example above, with `herald-url`,
    `product-slug` and `zip`.
-5. **Say in the job whether the key exists.** A step's `if` cannot read a secret, so the job sets a
-   value the step's `if` reads:
+5. **Say in the job whether the key exists.** A step's `if`
+   [cannot read a secret](https://docs.github.com/en/actions/how-tos/write-workflows/choose-what-workflows-do/use-secrets#using-secrets-in-a-workflow),
+   so the job sets a value the step's `if` reads:
 
    ```yaml
    jobs:
@@ -80,7 +85,7 @@ contributor role or above.
          HERALD_CONFIGURED: ${{ secrets.HERALD_API_KEY != '' }}
    ```
 
-A repository the secret does not reach skips the step and deploys as before.
+A repository the secret does not reach skips the step, and the rest of the deploy runs.
 
 To try the step out before a real release, use a staging Herald: its address in `herald-url`, a key
 created there, and a product made for the test. A key works only in the instance that created it.
@@ -94,38 +99,49 @@ created there, and a product made for the test. A key works only in the instance
    Herald refuses and a product it does not have stop here too, with no ZIP left in Herald.
 4. Uploads the ZIP (`POST /api/v1/zips/upload`). Herald stores it and computes its SHA-256.
 5. Creates the version when it is missing (`POST /api/v1/products/{product-slug}/versions`). A new
-   version is a draft.
+   version is
+   [always a draft](https://github.com/stellarwp/herald/blob/e324034b3f18acc4c2ea806ac7d5ee2fdd6f0870/docs/github-actions.md#notes).
 6. Updates the version in one call, a `PATCH` on the address of step 3. It sends the ZIP, the status
-   and, when they need a change, the changelog and the release date. Herald writes them together, so
-   a refused update never leaves the version published with the old ZIP.
+   and, when they need a change, the changelog and the release date. Herald
+   [writes them together](https://github.com/stellarwp/herald/blob/e324034b3f18acc4c2ea806ac7d5ee2fdd6f0870/crates/herald-server/src/routes/versions.rs#L316-L334),
+   so a refused update never leaves the version published with the old ZIP.
 7. Checks that Herald's answer shows the status and the ZIP it asked for, and fails when it does
    not.
 
 The run log and the job summary show the ZIP id, its SHA-256 and a link to the product's versions in
 the Herald dashboard. Herald has no page per version; that page lists them newest first.
 
-The version of step 2 is read where WordPress finds it. That is a `.php` right inside the top folder
-with a `Plugin Name` header, or the `style.css` of a theme. When the action cannot read it, the
-check falls to what Herald read from the ZIP in step 4. When neither can, the run goes on with a
-warning.
+The version of step 2 is read where
+[WordPress finds it](https://developer.wordpress.org/plugins/plugin-basics/header-requirements/).
+That is a `.php` right inside the top folder with a `Plugin Name` header, or the `style.css` of a
+theme.
+
+When the action cannot read that version, it compares the one Herald read from the ZIP in step 4.
+When Herald read none either, the run goes on with a warning.
 
 ## The changelog and the release date
 
-Herald fills both for a new version, from the entry of that version in the ZIP. It reads the entry
-in `changelog.txt` when the ZIP has one with version headers such as `= 4.17.0 =`, and in the
-Changelog section of `readme.txt` otherwise. The action sends neither when it creates the version,
-and then makes two corrections:
+Herald
+[fills both](https://github.com/stellarwp/herald/blob/e324034b3f18acc4c2ea806ac7d5ee2fdd6f0870/crates/herald-core/src/repo/versions.rs#L694-L718)
+for a new version, from the entry of that version in the ZIP. It reads the entry in `changelog.txt`
+when the ZIP has one with version headers such as `= 4.17.0 =`. Otherwise it reads
+[the Changelog section of `readme.txt`](https://github.com/stellarwp/herald/blob/e324034b3f18acc4c2ea806ac7d5ee2fdd6f0870/crates/herald-core/src/zip/meta.rs#L315-L320).
 
-- **The changelog.** Herald writes the entry with a header line above it, such as
-  `= 4.17.0 | 2026-11-25 =`. The changelog field takes entries only, and a header in it can break the
-  page the changelog appears on. The action takes the header line out and keeps the entries. An
-  entry with nothing under its header leaves the changelog empty.
+The action sends neither when it creates the version, and then makes two corrections:
+
+- **The changelog.** Herald
+  [writes the entry with a header line above it](https://github.com/stellarwp/herald/blob/e324034b3f18acc4c2ea806ac7d5ee2fdd6f0870/crates/herald-core/src/zip/meta.rs#L665-L687),
+  such as `= 4.17.0 | 2026-11-25 =`. The changelog field takes entries only: Herald's own check
+  [reports a version header in it as an error](https://github.com/stellarwp/herald/blob/e324034b3f18acc4c2ea806ac7d5ee2fdd6f0870/crates/herald-core/src/changelog/validate.rs#L72-L78).
+  The action takes the header line out and keeps the entries. An entry with nothing under its header
+  leaves the changelog empty.
 - **The release date.** A version Herald found no date for gets today's date in UTC.
 
 A changelog with no header line, and a version that already has a date, are left as they are.
 
 To send another changelog, pass `changelog-file`: a file with the entries of this version, one per
-line, with no version and no date. The action refuses a file with a line that is not an entry.
+line, each starting with `* `, with no version and no date. The action refuses a file with a line
+that is not an entry.
 
 ```text
 * Fix - Resolved an error when the fee is disabled for the gateway.
@@ -174,15 +190,17 @@ A run can be repeated after a late failure, for the same version:
 
 - **The version exists.** It is updated to point at the ZIP of this run. No second version is
   created.
-- **The build came out identical.** Herald refuses bytes it already stores and names the record in
-  the refusal. The action takes that id and goes on.
+- **The build came out identical.** Herald
+  [refuses bytes it already stores](https://github.com/stellarwp/herald/blob/e324034b3f18acc4c2ea806ac7d5ee2fdd6f0870/crates/herald-server/src/routes/zip_upload.rs#L73-L79)
+  and names the record in the refusal. The action takes that id and goes on.
 - **Another run created the version in between.** The create is refused as a duplicate. The action
   reads the version the other run created and goes on to the update.
 
 When a step fails, the error says what Herald holds at that point. That is nothing, the ZIP with no
-version changed, or a new version left as a draft. Only a refusal from Herald (an HTTP 4xx) shows
-that a write was not applied. When Herald did not answer a write, or answered with a server error,
-the error says that what Herald holds is not known.
+version changed, or a new version left as a draft.
+
+Only a refusal from Herald (an HTTP 4xx) shows that a write was not applied. When Herald did not
+answer a write, or answered with a server error, the error says that what Herald holds is not known.
 
 Skip the step for a version whose GitHub release already exists, as the example at the top does with
 release-merge's
@@ -192,16 +210,17 @@ downloading.
 
 ## The key, and who can publish
 
-The key is a Herald API key of scope `ci`. That scope can upload ZIPs and create, read and update
-versions, and nothing else: it cannot delete a version or touch products, brands or other keys.
-Herald's [GitHub Actions guide](https://github.com/stellarwp/herald/blob/e324034b3f18acc4c2ea806ac7d5ee2fdd6f0870/docs/github-actions.md#1-create-a-ci-api-key)
-says how to create one.
+The key is a Herald API key of scope `ci`. That scope
+[can upload ZIPs and create, read and update versions](https://github.com/stellarwp/herald/blob/e324034b3f18acc4c2ea806ac7d5ee2fdd6f0870/docs/github-actions.md#what-ci-tokens-can-do),
+and nothing else: it cannot delete a version or touch products, brands or other keys.
 
 With `status: published`, the version is live in Herald when the step ends, with no second click
-there. So whoever can start the deploy can publish. On GitHub, starting a workflow by hand
+there. So whoever can start the deploy can publish.
+
+On GitHub, starting a workflow by hand
 [needs write access to the repository](https://docs.github.com/en/actions/how-tos/manage-workflow-runs/manually-run-a-workflow).
 Keep that access to the people who release and to the app that dispatches for the release dashboard.
-The review and the QA approval happen there, before the deploy.
+The review and the QA approval happen in the release dashboard, before the deploy.
 
 How much more to add is each repository's choice:
 
@@ -223,9 +242,11 @@ How much more to add is each repository's choice:
 ## How it runs
 
 The logic is in [`herald-publish.js`](./herald-publish.js), run by `actions/github-script`, with no
-dependency to install. The calls use the runtime's `fetch`. A redirect is refused rather than
-followed, since it would send the key to another address. The upload is given ten minutes and every
-other call thirty seconds, so a request that hangs does not hold the deploy.
+dependency to install. The calls use the runtime's `fetch`.
+
+A redirect is refused rather than followed, since it would send the key to another address. The
+upload is given ten minutes and every other call thirty seconds, so a request that hangs does not
+hold the deploy.
 
 Tests are in
 [`tests/actions/herald-publish`](../../../tests/actions/herald-publish/herald-publish.test.js), with
