@@ -41,6 +41,11 @@ describe('github', () => {
       assert.strictEqual(markdownLink('plain 1.2.3', 'https://example.com/v'), '[plain 1.2.3](https://example.com/v)')
     })
 
+    it('shows an entity and a strikethrough in the text as they are written', () => {
+      assert.strictEqual(branchLink('https://github.com/o/r', 'fix/&copy;'), '[fix/\\&copy;](https://github.com/o/r/tree/fix/%26copy%3B)')
+      assert.strictEqual(markdownLink('a~~b~~', 'https://example.com/v'), '[a\\~\\~b\\~\\~](https://example.com/v)')
+    })
+
     it('links a commit by its first seven characters', () => {
       assert.strictEqual(
         commitLink('https://github.com/stellarwp/plugin', '0123456789abcdef0123456789abcdef01234567'),

@@ -107,8 +107,11 @@ function repositoryUrl(env, { owner, repo }) {
  * A Markdown link that shows its text as it is written and opens the whole address.
  *
  * A branch name or a slug can hold characters Markdown reads as formatting or as the end of the
- * link: a `]` in the text and a `)` in the address both close it early. The text gets a
- * backslash before each of those characters, and the parentheses of the address are encoded.
+ * link: a `]` in the text and a `)` in the address both close it early. The parentheses of the
+ * address are encoded. The text gets a backslash before every character CommonMark and GFM read
+ * in the middle of a line: the backslash, the backtick, `*`, `_`, `[`, `]`, `<`, `&` (an entity)
+ * and `~` (a strikethrough). The others only count at the start of a line or in a table, where
+ * the text of a link never is.
  *
  * @param {string} text The text of the link.
  * @param {string} href The address it opens.
@@ -116,7 +119,7 @@ function repositoryUrl(env, { owner, repo }) {
  * @returns {string} The link.
  */
 function markdownLink(text, href) {
-  const shown = String(text).replace(/[\\`*_[\]<]/g, '\\$&')
+  const shown = String(text).replace(/[\\`*_[\]<&~]/g, '\\$&')
   const address = String(href).replace(/\(/g, '%28').replace(/\)/g, '%29')
 
   return `[${shown}](${address})`
