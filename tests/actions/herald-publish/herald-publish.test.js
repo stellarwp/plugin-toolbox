@@ -372,6 +372,7 @@ describe('herald-publish', () => {
       assert.match(logged(), /gift-aid 2\.2\.2 is published in Herald with the ZIP 11111111.*: https:\/\/herald\.test\/admin\/products\/gift-aid\/versions/)
       assert.match(logged(), /Uploaded give-gift-aid\.zip as 11111111/)
       assert.match(logged(), /Took the version header out of the changelog/)
+      assert.match(logged(), /Publishing gift-aid 2\.2\.2 to https:\/\/herald\.test/)
     })
 
     it('sends the changelog file instead of what Herald read from the ZIP', async (t) => {

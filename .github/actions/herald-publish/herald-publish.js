@@ -563,6 +563,8 @@ async function runHeraldPublish({ core, env, fetch = globalThis.fetch, cwd = pro
   const apiKey = readApiKey(env.INPUT_API_KEY)
   core.setSecret(apiKey)
 
+  core.info(`Publishing ${product} ${version} to ${base}.`)
+
   // The version in the ZIP's own plugin header, read here so a ZIP of another version, or of
   // another plugin on another version, stops before anything is sent.
   const inside = readZipVersion(zip.data)
