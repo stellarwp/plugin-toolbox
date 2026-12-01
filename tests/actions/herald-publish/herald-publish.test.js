@@ -97,10 +97,12 @@ function publishEnv(overrides = {}) {
  * @param {boolean} options.descriptors Whether the sizes come after the data, as a tool that writes
  *                                      to a stream leaves them: the local header holds zeros.
  * @param {string}  options.comment     The archive comment, written after the end record.
+ * @param {number}  options.method      The compression method the headers name, when it is not the
+ *                                      one the data was written with.
  *
  * @returns {Buffer} The zip.
  */
-function zipOf(files, { deflate = true, descriptors = false, comment = '' } = {}) {
+function zipOf(files, { deflate = true, descriptors = false, comment = '', method = deflate ? 8 : 0 } = {}) {
   const locals = []
   const directory = []
   let offset = 0
@@ -113,7 +115,7 @@ function zipOf(files, { deflate = true, descriptors = false, comment = '' } = {}
     const local = Buffer.alloc(30)
     local.writeUInt32LE(0x04034b50, 0)
     local.writeUInt16LE(descriptors ? 8 : 0, 6)
-    local.writeUInt16LE(deflate ? 8 : 0, 8)
+    local.writeUInt16LE(method, 8)
     local.writeUInt32LE(descriptors ? 0 : data.length, 18)
     local.writeUInt32LE(descriptors ? 0 : raw.length, 22)
     local.writeUInt16LE(file.length, 26)
@@ -130,7 +132,7 @@ function zipOf(files, { deflate = true, descriptors = false, comment = '' } = {}
     const entry = Buffer.alloc(46)
     entry.writeUInt32LE(0x02014b50, 0)
     entry.writeUInt16LE(descriptors ? 8 : 0, 8)
-    entry.writeUInt16LE(deflate ? 8 : 0, 10)
+    entry.writeUInt16LE(method, 10)
     entry.writeUInt32LE(data.length, 20)
     entry.writeUInt32LE(raw.length, 24)
     entry.writeUInt16LE(file.length, 28)
@@ -295,10 +297,10 @@ describe('herald-publish', () => {
       assert.throws(() => readStatus('live'), /is not one of draft, review, published/)
     })
 
-    it('refuses a zip that is missing, empty or not a .zip', () => {
+    it('reads the name and the bytes of the zip, and refuses one that is missing, empty or not a .zip', () => {
       const cwd = checkoutWith({ 'empty.zip': '', 'build.tar': 'x' })
 
-      assert.strictEqual(readZip('give-gift-aid.zip', cwd).name, 'give-gift-aid.zip')
+      assert.deepStrictEqual(readZip('give-gift-aid.zip', cwd), { name: 'give-gift-aid.zip', data: pluginZip() })
       assert.throws(() => readZip('', cwd), /No zip was given/)
       assert.throws(() => readZip('build.tar', cwd), /is not a \.zip file/)
       assert.throws(() => readZip('missing.zip', cwd), /is not a file in the checkout/)
@@ -376,6 +378,14 @@ describe('herald-publish', () => {
       assert.strictEqual(readZipVersion(zipOf({ 'my-plugin/includes/deep.php': '<?php\n// Plugin Name: Deep\n// Version: 9.9.9\n' })), null)
     })
 
+    it('reads no version from a main file compressed with a method other than deflate', () => {
+      // The bytes are the file as it is, under the method number of bzip2: reading them as stored
+      // would find the header.
+      const bzip2 = zipOf({ 'my-plugin/my-plugin.php': '<?php\n// Plugin Name: Mine\n// Version: 4.17.0\n' }, { deflate: false, method: 12 })
+
+      assert.strictEqual(readZipVersion(bzip2), null)
+    })
+
     it('refuses a version that is not three or four numeric parts', () => {
       assert.throws(() => validateVersion('2.2.2-rc.1'), /is not a version Herald gets from this action.*Nothing was published to Herald/)
       assert.throws(() => validateVersion(''), /No version was given/)
@@ -414,6 +424,7 @@ describe('herald-publish', () => {
         'PATCH /api/v1/products/gift-aid/versions/2.2.2',
       ])
       assert.strictEqual(requests[1].body.get('file').name, 'give-gift-aid.zip')
+      assert.deepStrictEqual(Buffer.from(await requests[1].body.get('file').arrayBuffer()), pluginZip())
       assert.deepStrictEqual(requests[2].body, { version: '2.2.2', zip_id: ZIP_ID })
       assert.deepStrictEqual(requests[3].body, {
         zip_id: ZIP_ID,

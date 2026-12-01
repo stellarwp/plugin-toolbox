@@ -171,8 +171,7 @@ function readStatus(status) {
  *
  * @throws {Error} When it is empty, not a `.zip`, not a file, or an empty file.
  *
- * @returns {{name: string, file: string, size: number, data: Buffer}} The file's name, its path, its
- *          size and its bytes.
+ * @returns {{name: string, data: Buffer}} The file's name and its bytes.
  */
 function readZip(zip, cwd) {
   const trimmed = String(zip ?? '').trim()
@@ -201,7 +200,7 @@ function readZip(zip, cwd) {
     throw new Error(`zip '${trimmed}' is empty. ${NOTHING}`)
   }
 
-  return { name: path.basename(file), file, size: stat.size, data: fs.readFileSync(file) }
+  return { name: path.basename(file), data: fs.readFileSync(file) }
 }
 
 /**
@@ -319,10 +318,15 @@ function zipFileStart(zip, entry) {
   const start = at + 30 + zip.readUInt16LE(at + 26) + zip.readUInt16LE(at + 28)
   const data = zip.subarray(start, start + entry.size)
 
-  try {
-    const file = entry.method === 0 ? data : entry.method === 8 ? zlib.inflateRawSync(data, { maxOutputLength: MAIN_FILE_LIMIT }) : null
+  // Stored (0) and deflated (8) are the two methods this reads.
+  if (entry.method !== 0 && entry.method !== 8) {
+    return null
+  }
 
-    return file === null ? null : file.subarray(0, HEADER_BYTES).toString('utf8')
+  try {
+    const file = entry.method === 0 ? data : zlib.inflateRawSync(data, { maxOutputLength: MAIN_FILE_LIMIT })
+
+    return file.subarray(0, HEADER_BYTES).toString('utf8')
   } catch {
     return null
   }
