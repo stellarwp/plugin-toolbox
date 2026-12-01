@@ -24,6 +24,7 @@ const fs = require('node:fs')
 const path = require('node:path')
 const zlib = require('node:zlib')
 
+const { lines: nonEmptyLines } = require('../../lib/inputs.js')
 const { STELLARWP_VERSION_PATTERN } = require('../../lib/versions.js')
 
 /** Closes every error message raised with nothing of this run written to Herald. */
@@ -230,10 +231,7 @@ function readChangelogFile(input, cwd) {
     throw new Error(`changelog-file '${trimmed}' is not a file in the checkout. ${NOTHING}`)
   }
 
-  const entries = text
-    .split(/\r?\n/)
-    .map((line) => line.trim())
-    .filter(Boolean)
+  const entries = nonEmptyLines(text)
 
   if (entries.length === 0) {
     throw new Error(
