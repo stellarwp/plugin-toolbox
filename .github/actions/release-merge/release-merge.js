@@ -14,7 +14,7 @@
  */
 
 const { validateVersion: validateReleaseVersion } = require('../../lib/versions.js')
-const { readRepository, isNotFound, readTag } = require('../../lib/github.js')
+const { readRepository, isNotFound, readTag, repositoryUrl, branchLink } = require('../../lib/github.js')
 const { readVersionFiles, versionIn } = require('../../lib/puprc.js')
 
 /**
@@ -529,9 +529,12 @@ async function runMerge({ github, core, env }) {
     ).merged
   }
 
-  const did = (merged, from, into) => (merged ? `merged \`${from}\` into \`${into}\`` : `\`${into}\` already had \`${from}\``)
+  // One item of the list the deploy's actions write to the job summary, with each branch as a link.
+  const url = repositoryUrl(env, { owner, repo })
+  const link = (name) => branchLink(url, name)
+  const did = (merged, from, into) => (merged ? `merged ${link(from)} into ${link(into)}` : `${link(into)} already had ${link(from)}`)
   const developPart = develop === null ? 'no develop branch to merge back into' : did(mergedDevelop, base, develop)
-  await core.summary.addRaw(`Release ${version}: ${did(mergedBase, branch, base)}, ${developPart}.`, true).write()
+  await core.summary.addRaw(`- **Release ${version}:** ${did(mergedBase, branch, base)}, ${developPart}.`, true).write()
 
   // These outputs are the last thing the step writes: a step that failed, on the summary above or
   // anywhere before, leaves them empty, so a caller that reads `already-published == 'no'` under

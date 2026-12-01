@@ -359,7 +359,10 @@ describe('release-merge', () => {
         // A first release of the version: the caller's deploy and publish have everything to do.
         'already-published': 'no',
       })
-      assert.match(summary(), /merged `release\/M26\.test` into `main`, merged `main` into `develop`/)
+      assert.match(
+        summary(),
+        /^- \*\*Release 4\.17\.0:\*\* merged \[release\/M26\.test\]\(https:\/\/github\.com\/stellarwp\/plugin\/tree\/release\/M26\.test\) into \[main\]\(https:\/\/github\.com\/stellarwp\/plugin\/tree\/main\), merged \[main\]\(https:\/\/github\.com\/stellarwp\/plugin\/tree\/main\) into \[develop\]\(https:\/\/github\.com\/stellarwp\/plugin\/tree\/develop\)\.$/m
+      )
     })
 
     it('checks, compares and merges the tip it read, so a commit pushed to the branch meanwhile is not merged', async (t) => {
@@ -452,7 +455,7 @@ describe('release-merge', () => {
       assert.strictEqual(outputs()['develop-branch'], '')
       assert.strictEqual(outputs().conflict, '')
       assert.match(logged(), /develop-branch is empty/)
-      assert.match(summary(), /no develop branch/)
+      assert.match(summary(), /^- \*\*Release 4\.17\.0:\*\* merged \[release\/M26\.test\]\(.*\) into \[main\]\(.*\), no develop branch to merge back into\.$/m)
     })
 
     it('does nothing on a retry after a late failure: both merges answer already merged', async (t) => {
