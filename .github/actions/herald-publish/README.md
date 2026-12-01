@@ -25,7 +25,7 @@ In a deploy, the action runs after the build and before
 # build/my-plugin.zip.
 
 - uses: stellarwp/plugin-toolbox/.github/actions/herald-publish@v1
-  if: env.HERALD_CONFIGURED == 'true' && steps.merge.outputs.already-published == 'no'
+  if: steps.merge.outputs.already-published == 'no'
   with:
     herald-url: https://herald.example.com
     product-slug: my-plugin
@@ -74,21 +74,35 @@ Herald is set up once, and then each workflow gets the step.
      `gh secret set HERALD_API_KEY -R <owner>/<repo>`.
 4. **Add the step to the deploy workflow,** as in the example above, with `herald-url`,
    `product-slug` and `zip`.
-5. **Say in the job whether the key exists.** A step's `if`
-   [cannot read a secret](https://docs.github.com/en/actions/how-tos/write-workflows/choose-what-workflows-do/use-secrets#using-secrets-in-a-workflow),
-   so the job sets a value the step's `if` reads:
-
-   ```yaml
-   jobs:
-     release:
-       env:
-         HERALD_CONFIGURED: ${{ secrets.HERALD_API_KEY != '' }}
-   ```
-
-A repository the secret does not reach skips the step, and the rest of the deploy runs.
+If the repository does not have the secret, the step fails with `No api-key was given`. It fails
+before anything is sent to Herald and before the GitHub release is published. Add the secret and
+run the deploy again.
 
 To try the step out before a real release, use a staging Herald: its address in `herald-url`, a key
 created there, and a product made for the test. A key works only in the instance that created it.
+
+### A workflow shared by several repositories
+
+A reusable workflow can serve repositories that release to Herald and repositories that do not.
+In such a workflow, the step has to be skipped in a repository that has no secret. A step's `if`
+[cannot read a secret](https://docs.github.com/en/actions/how-tos/write-workflows/choose-what-workflows-do/use-secrets#using-secrets-in-a-workflow),
+so the job sets a value that the step's `if` reads:
+
+```yaml
+jobs:
+  release:
+    env:
+      HERALD_CONFIGURED: ${{ secrets.HERALD_API_KEY != '' }}
+    steps:
+      - uses: stellarwp/plugin-toolbox/.github/actions/herald-publish@v1
+        if: env.HERALD_CONFIGURED == 'true' && steps.merge.outputs.already-published == 'no'
+```
+
+Use `HERALD_CONFIGURED` only in a shared workflow, and check that every repository that releases
+to Herald has the secret. With it, a repository without the secret deploys with no error and its
+release never reaches Herald. Adding the secret and running the deploy again does not send it
+either: the GitHub release exists by then, so `already-published == 'no'` is false and the step is
+skipped. Someone then has to upload the ZIP in the Herald dashboard.
 
 ## What it does
 
