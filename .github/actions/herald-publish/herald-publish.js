@@ -23,11 +23,11 @@
 const crypto = require('node:crypto')
 const fs = require('node:fs')
 const path = require('node:path')
-const zlib = require('node:zlib')
 
 const { markdownLink } = require('../../lib/github.js')
 const { lines: nonEmptyLines } = require('../../lib/inputs.js')
 const { validateVersion: validateReleaseVersion } = require('../../lib/versions.js')
+const { zipEntries, zipFileStart } = require('../../lib/zip.js')
 
 /** Closes every error message raised with nothing of this run written to Herald. */
 const NOTHING = 'Nothing was published to Herald.'
@@ -45,14 +45,8 @@ const REQUEST_TIMEOUT_MS = 30 * 1000
  */
 const DUPLICATE_ZIP = /a ZIP with this content already exists \(id: ([0-9a-f-]{36})\)/i
 
-/** The signatures of the zip records the reader below walks. */
-const ZIP_END_OF_DIRECTORY = 0x06054b50
-const ZIP_DIRECTORY_ENTRY = 0x02014b50
-const ZIP_LOCAL_HEADER = 0x04034b50
-
-/** How much of a file WordPress reads to find its header, and the most a main file may inflate to. */
+/** How much of a file WordPress reads to find its header. */
 const HEADER_BYTES = 8192
-const MAIN_FILE_LIMIT = 5 * 1024 * 1024
 
 /**
  * Reads the version to publish: the shared rule, with this action's closing line.
@@ -246,86 +240,6 @@ function readChangelogFile(input, cwd) {
 }
 
 /**
- * Lists the files of a zip from its central directory, the index at the end of the archive.
- *
- * @param {Buffer} zip The archive.
- *
- * @returns {Array<{name: string, method: number, size: number, offset: number}>|null} Each file's
- *          name, compression method, compressed size and the offset of its local header. Null when
- *          the bytes are not a zip this reader walks: no directory, or a zip64 archive.
- */
-function zipEntries(zip) {
-  // The end record is the last 22 bytes, or sits before a comment of at most 65535.
-  let end = -1
-  for (let at = zip.length - 22; at >= Math.max(0, zip.length - 22 - 0xffff); at--) {
-    if (zip.readUInt32LE(at) === ZIP_END_OF_DIRECTORY) {
-      end = at
-      break
-    }
-  }
-
-  if (end === -1) {
-    return null
-  }
-
-  const count = zip.readUInt16LE(end + 10)
-  let at = zip.readUInt32LE(end + 16)
-  if (count === 0xffff || at === 0xffffffff) {
-    return null
-  }
-
-  const entries = []
-  for (let index = 0; index < count; index++) {
-    if (at + 46 > zip.length || zip.readUInt32LE(at) !== ZIP_DIRECTORY_ENTRY) {
-      return null
-    }
-
-    const nameLength = zip.readUInt16LE(at + 28)
-    entries.push({
-      name: zip.toString('utf8', at + 46, at + 46 + nameLength),
-      method: zip.readUInt16LE(at + 10),
-      size: zip.readUInt32LE(at + 20),
-      offset: zip.readUInt32LE(at + 42),
-    })
-    at += 46 + nameLength + zip.readUInt16LE(at + 30) + zip.readUInt16LE(at + 32)
-  }
-
-  return entries
-}
-
-/**
- * Reads the first bytes of one file of a zip.
- *
- * @param {Buffer} zip   The archive.
- * @param {object} entry One of `zipEntries`.
- *
- * @returns {string|null} The start of the file as text, or null when it cannot be read: a method
- *                        other than stored or deflated, or data that does not inflate.
- */
-function zipFileStart(zip, entry) {
-  const at = entry.offset
-  if (at + 30 > zip.length || zip.readUInt32LE(at) !== ZIP_LOCAL_HEADER) {
-    return null
-  }
-
-  const start = at + 30 + zip.readUInt16LE(at + 26) + zip.readUInt16LE(at + 28)
-  const data = zip.subarray(start, start + entry.size)
-
-  // Stored (0) and deflated (8) are the two methods this reads.
-  if (entry.method !== 0 && entry.method !== 8) {
-    return null
-  }
-
-  try {
-    const file = entry.method === 0 ? data : zlib.inflateRawSync(data, { maxOutputLength: MAIN_FILE_LIMIT })
-
-    return file.subarray(0, HEADER_BYTES).toString('utf8')
-  } catch {
-    return null
-  }
-}
-
-/**
  * Cleans the value of a header line the way WordPress does: the end of a comment or a closing PHP
  * tag on the same line is not part of it, so `2.2.2 ?>` reads as `2.2.2`.
  *
@@ -364,7 +278,7 @@ function readZipVersion(zip) {
       continue
     }
 
-    const start = zipFileStart(zip, entry)
+    const start = zipFileStart(zip, entry, HEADER_BYTES)
     const named = plugin ? /^[ \t/*#@]*Plugin Name:/im : /^[ \t/*#@]*Theme Name:/im
     if (start === null || !named.test(start)) {
       continue
