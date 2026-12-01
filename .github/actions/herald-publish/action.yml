@@ -16,7 +16,7 @@ inputs:
       no default: the caller names it. HTTPS, since the API key goes in every request; plain HTTP is
       accepted for `localhost` only.
     required: true
-  product:
+  product-slug:
     description: 'The slug of the product in Herald, as its Products page shows it.'
     required: true
   version:
@@ -26,7 +26,9 @@ inputs:
       plugin header holds another version is refused.
     required: true
   zip:
-    description: 'The build to upload: the path of a `.zip`, relative to the checkout.'
+    description: >-
+      The build to upload: the path of a `.zip`, relative to the checkout. A step before this one
+      builds it. The action builds nothing and looks for no file on its own.
     required: true
   status:
     description: >-
@@ -78,7 +80,7 @@ runs:
         # Read from process.env rather than interpolated into the script, so an input is data and
         # never part of the program.
         INPUT_HERALD_URL: ${{ inputs.herald-url }}
-        INPUT_PRODUCT: ${{ inputs.product }}
+        INPUT_PRODUCT_SLUG: ${{ inputs.product-slug }}
         INPUT_VERSION: ${{ inputs.version }}
         INPUT_ZIP: ${{ inputs.zip }}
         INPUT_STATUS: ${{ inputs.status }}

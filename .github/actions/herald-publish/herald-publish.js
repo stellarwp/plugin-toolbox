@@ -115,23 +115,23 @@ function readUrl(url) {
 }
 
 /**
- * Reads the `product` input: the slug of the product in Herald, as its Products page shows it.
+ * Reads the `product-slug` input: the slug of the product in Herald, as its Products page shows it.
  *
- * @param {string} product The input value.
+ * @param {string} slug The input value.
  *
  * @throws {Error} When it is empty or holds whitespace or a URL delimiter.
  *
  * @returns {string} The slug, without surrounding whitespace.
  */
-function readProduct(product) {
-  const trimmed = String(product ?? '').trim()
+function readProductSlug(slug) {
+  const trimmed = String(slug ?? '').trim()
 
   if (trimmed === '') {
-    throw new Error(`No product was given: pass the slug of the product in Herald. ${NOTHING}`)
+    throw new Error(`No product-slug was given: pass the slug of the product in Herald. ${NOTHING}`)
   }
 
   if (/[\s/\\?#]/.test(trimmed)) {
-    throw new Error(`product '${trimmed}' is not a Herald slug: it holds a space or one of / \\ ? #. ${NOTHING}`)
+    throw new Error(`product-slug '${trimmed}' is not a Herald slug: it holds a space or one of / \\ ? #. ${NOTHING}`)
   }
 
   return trimmed
@@ -566,7 +566,7 @@ async function uploadZip({ fetch, base, apiKey, zip }) {
 async function runHeraldPublish({ core, env, fetch = globalThis.fetch, cwd = process.cwd(), now = new Date() }) {
   const version = validateVersion(env.INPUT_VERSION)
   const base = readUrl(env.INPUT_HERALD_URL)
-  const product = readProduct(env.INPUT_PRODUCT)
+  const product = readProductSlug(env.INPUT_PRODUCT_SLUG)
   const status = readStatus(env.INPUT_STATUS)
   const zip = readZip(env.INPUT_ZIP, cwd)
   const changelog = readChangelogFile(env.INPUT_CHANGELOG_FILE, cwd)
@@ -714,7 +714,7 @@ module.exports = {
   runHeraldPublish,
   validateVersion,
   readUrl,
-  readProduct,
+  readProductSlug,
   readStatus,
   readZip,
   readChangelogFile,

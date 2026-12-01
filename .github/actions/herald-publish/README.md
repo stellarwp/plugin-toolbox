@@ -20,13 +20,14 @@ deploy the action runs after the build and before
   with:
     ref: ${{ steps.merge.outputs.base-sha }}
 
-# Build the plugin here, from the merged commit.
+# Build the plugin here, from the merged commit. In this example the build writes
+# build/my-plugin.zip.
 
 - uses: stellarwp/plugin-toolbox/.github/actions/herald-publish@v1
   if: env.HERALD_CONFIGURED == 'true' && steps.merge.outputs.already-published == 'no'
   with:
     herald-url: https://herald.example.com
-    product: my-plugin
+    product-slug: my-plugin
     version: ${{ inputs.version }}
     zip: build/my-plugin.zip
     api-key: ${{ secrets.HERALD_API_KEY }}
@@ -39,9 +40,16 @@ deploy the action runs after the build and before
       build/my-plugin.zip
 ```
 
-`herald-url` is the address of the Herald instance, and the action has no default for it: the
-workflow says where the release goes. `product` is the slug of the product in Herald, which is not
-always the repository's name. The product has to exist: the action creates versions, never products.
+Three of the values are the workflow's own:
+
+- `herald-url` is the address of the Herald instance. The action has no default for it: the workflow
+  says where the release goes.
+- `product-slug` is the slug of the product in Herald, which is not always the repository's name.
+  The product has to exist: the action creates versions, never products.
+- `zip` is the file the build step wrote, as a path from the root of the checkout. The action builds
+  nothing and looks for no file, so the workflow names it. `build/my-plugin.zip` stands for wherever
+  the repository's build leaves its ZIP. It is the file release-publish gets in `files`, so Herald
+  and the GitHub release hold the same build.
 
 ## Setting it up
 
@@ -50,7 +58,7 @@ Herald instance, the only role that sees API Keys. Creating a product in step 1 
 contributor role or above.
 
 1. **The product exists in Herald.** On the Products page, check the slug under the product's name,
-   or create the product. That slug is the `product` input.
+   or create the product. That slug is the `product-slug` input.
 2. **Create a key of scope `ci`.** In Herald, open API Keys, click New API Key and choose the CI
    scope. Copy the key: Herald shows it once.
 3. **Store the key as the `HERALD_API_KEY` secret.**
@@ -60,7 +68,8 @@ contributor role or above.
      `gh secret set HERALD_API_KEY --org <org> --visibility selected --repos <repo>,<repo>`.
    - For one repository, to try the step out: its Settings → Secrets and variables → Actions → New
      repository secret. Or: `gh secret set HERALD_API_KEY -R <owner>/<repo>`.
-4. **Add the step to the deploy workflow,** as in the example above, with `herald-url` and `product`.
+4. **Add the step to the deploy workflow,** as in the example above, with `herald-url`,
+   `product-slug` and `zip`.
 5. **Say in the job whether the key exists.** A step's `if` cannot read a secret, so the job sets a
    value the step's `if` reads:
 
@@ -81,10 +90,10 @@ created there, and a product made for the test. A key works only in the instance
 1. Checks every input before any call.
 2. Reads the version in the plugin header inside the ZIP and compares it with `version`. A ZIP of
    another version, or of another plugin on another version, stops here, before anything is sent.
-3. Reads the version of the product (`GET /api/v1/products/{product}/versions/{version}`). A key
+3. Reads the version of the product (`GET /api/v1/products/{product-slug}/versions/{version}`). A key
    Herald refuses and a product it does not have stop here too, with no ZIP left in Herald.
 4. Uploads the ZIP (`POST /api/v1/zips/upload`). Herald stores it and computes its SHA-256.
-5. Creates the version when it is missing (`POST /api/v1/products/{product}/versions`). A new
+5. Creates the version when it is missing (`POST /api/v1/products/{product-slug}/versions`). A new
    version is a draft.
 6. Updates the version in one call, a `PATCH` on the address of step 3. It sends the ZIP, the status
    and, when they need a change, the changelog and the release date. Herald writes them together, so
@@ -142,9 +151,9 @@ own version instead of the entries.
 | Input | Required | Default | What it is |
 |---|---|---|---|
 | `herald-url` | yes | | The address of the Herald instance to publish to. HTTPS, or plain HTTP for `localhost`. |
-| `product` | yes | | The slug of the product in Herald. |
+| `product-slug` | yes | | The slug of the product in Herald. |
 | `version` | yes | | The version being released: three or four numeric parts. |
-| `zip` | yes | | The build to upload, a `.zip` path relative to the checkout. |
+| `zip` | yes | | The build to upload, a `.zip` path relative to the checkout. A step before this one builds it. |
 | `status` | no | `published` | `draft`, `review` or `published`. Only a published version is served to customers. |
 | `changelog-file` | no | | A file with the entries of this version. Empty keeps what Herald read from the ZIP, without the header. |
 | `api-key` | yes | | A Herald API key of scope `ci`, from a secret. |

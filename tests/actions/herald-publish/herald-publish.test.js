@@ -11,7 +11,7 @@ const {
   runHeraldPublish,
   validateVersion,
   readUrl,
-  readProduct,
+  readProductSlug,
   readStatus,
   readZip,
   readChangelogFile,
@@ -77,7 +77,7 @@ const FRESH = [
 function publishEnv(overrides = {}) {
   return {
     INPUT_HERALD_URL: BASE,
-    INPUT_PRODUCT: 'gift-aid',
+    INPUT_PRODUCT_SLUG: 'gift-aid',
     INPUT_VERSION: '2.2.2',
     INPUT_ZIP: 'give-gift-aid.zip',
     INPUT_STATUS: '',
@@ -274,7 +274,7 @@ describe('herald-publish', () => {
         { method: 'PATCH', path: `${base}/2.2.2`, body: { version: '2.2.2', status: 'published', zip_id: ZIP_ID } },
       ])
 
-      await runHeraldPublish({ core, env: publishEnv({ INPUT_PRODUCT: product }), fetch, cwd: checkoutWith(), now: NOW })
+      await runHeraldPublish({ core, env: publishEnv({ INPUT_PRODUCT_SLUG: product }), fetch, cwd: checkoutWith(), now: NOW })
 
       assert.strictEqual(outputs()['versions-url'], `${BASE}/admin/products/gift%25aid/versions`)
     })
@@ -284,11 +284,29 @@ describe('herald-publish', () => {
       assert.throws(() => readUrl('herald'), /is not a URL/)
     })
 
-    it('refuses a product that is not a slug', () => {
-      assert.strictEqual(readProduct(' gift-aid '), 'gift-aid')
-      assert.throws(() => readProduct(''), /No product was given/)
-      assert.throws(() => readProduct('gift-aid/versions'), /is not a Herald slug/)
-      assert.throws(() => readProduct('gift aid'), /is not a Herald slug/)
+    it('refuses a product slug that is empty or holds a space or a URL delimiter', () => {
+      assert.strictEqual(readProductSlug(' gift-aid '), 'gift-aid')
+      assert.throws(() => readProductSlug(''), /No product-slug was given: pass the slug of the product in Herald/)
+      assert.throws(() => readProductSlug('gift-aid/versions'), /product-slug 'gift-aid\/versions' is not a Herald slug/)
+      assert.throws(() => readProductSlug('gift aid'), /product-slug 'gift aid' is not a Herald slug/)
+    })
+
+    it('gets every input of the manifest under the name the script reads', () => {
+      const directory = path.join(__dirname, '../../../.github/actions/herald-publish')
+      const manifest = fs.readFileSync(path.join(directory, 'action.yml'), 'utf8')
+      const script = fs.readFileSync(path.join(directory, 'herald-publish.js'), 'utf8')
+
+      const inputs = manifest.slice(manifest.indexOf('\ninputs:'), manifest.indexOf('\noutputs:'))
+      const declared = [...inputs.matchAll(/^  ([a-z-]+):$/gm)].map((match) => match[1])
+      const handed = [...manifest.matchAll(/^ +(INPUT_[A-Z_]+): \$\{\{ inputs\.([a-z-]+) \}\}$/gm)].map((match) => [match[1], match[2]])
+      const read = [...new Set([...script.matchAll(/env\.(INPUT_[A-Z_]+)/g)].map((match) => match[1]))]
+
+      assert.ok(declared.includes('product-slug'))
+      assert.deepStrictEqual(handed.map(([, input]) => input).sort(), [...declared].sort())
+      assert.deepStrictEqual(handed.map(([name]) => name).sort(), read.sort())
+      for (const [name, input] of handed) {
+        assert.strictEqual(name, `INPUT_${input.toUpperCase().replaceAll('-', '_')}`)
+      }
     })
 
     it('publishes by default and refuses a status Herald does not have', () => {
