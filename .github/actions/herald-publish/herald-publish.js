@@ -10,9 +10,8 @@
  * after the build and before release-publish, so a failed upload leaves no GitHub release behind.
  *
  * Herald fills the changelog and the release date of a new version from the entry of that version
- * in the ZIP: in its changelog.txt when it has one, in its readme.txt otherwise. The action keeps
- * both, takes the version header out of the changelog, and gives today's date to a version Herald
- * found none for.
+ * in the ZIP's changelog.txt or readme.txt. The action keeps both, takes the version header out of
+ * the changelog, and gives today's date to a version Herald found none for.
  *
  * Running it again for the same version is safe: the version is updated, never created twice, and a
  * ZIP Herald already holds is reused.

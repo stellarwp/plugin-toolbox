@@ -38,8 +38,8 @@ inputs:
     description: >-
       A file in the checkout with the changelog entries of this version, one per line, each starting
       with `* `. No version and no date: Herald shows the field as it is. When empty, the version
-      keeps the entries Herald read from the ZIP (its changelog.txt, or its readme.txt when it has
-      none), without the header line Herald writes above them.
+      keeps the entries Herald read from the changelog.txt or the readme.txt in the ZIP, without the
+      header line Herald writes above them.
     required: false
     default: ''
   api-key:

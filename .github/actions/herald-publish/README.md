@@ -103,8 +103,9 @@ warning.
 ## The changelog and the release date
 
 Herald fills both for a new version, from the entry of that version in the ZIP. It reads the entry
-in `changelog.txt` when the ZIP has one, and in the Changelog section of `readme.txt` otherwise. The
-action sends neither when it creates the version, and then makes two corrections:
+in `changelog.txt` when the ZIP has one with version headers such as `= 4.17.0 =`, and in the
+Changelog section of `readme.txt` otherwise. The action sends neither when it creates the version,
+and then makes two corrections:
 
 - **The changelog.** Herald writes the entry with a header line above it, such as
   `= 4.17.0 | 2026-11-25 =`. The changelog field takes entries only, and a header in it can break the
