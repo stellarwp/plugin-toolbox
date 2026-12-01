@@ -467,7 +467,11 @@ async function send({ fetch, url, method = 'GET', apiKey, json, form, timeout = 
     data = null
   }
 
-  return { status: response.status, data, reason: String(data?.error ?? text).slice(0, 300) }
+  // Herald's `error` is text. An answer from something in front of it may carry an object there,
+  // and then the body as it came says more than `[object Object]`.
+  const reason = typeof data?.error === 'string' ? data.error : text
+
+  return { status: response.status, data, reason: reason.slice(0, 300) }
 }
 
 /**

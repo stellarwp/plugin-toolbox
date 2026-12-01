@@ -707,6 +707,17 @@ describe('herald-publish', () => {
       assert.strictEqual(requests.length, 1)
     })
 
+    it('shows the whole answer when its error is not text', async (t) => {
+      const { core } = await coreWithOutputs(t)
+      // The shape a gateway in front of Herald answers with; Herald's own `error` is always text.
+      const { fetch } = heraldFetch([{ method: 'GET', path: API.version, status: 502, body: { error: { code: 502, message: 'Bad Gateway' } } }])
+
+      await assert.rejects(
+        runHeraldPublish({ core, env: publishEnv(), fetch, cwd: checkoutWith(), now: NOW }),
+        /Reading gift-aid 2\.2\.2 in Herald failed \(HTTP 502: \{"error":\{"code":502,"message":"Bad Gateway"\}\}\)/
+      )
+    })
+
     it('does not say the version is missing when the create got no answer', async (t) => {
       const { core } = await coreWithOutputs(t)
       const recorded = heraldFetch(FRESH.slice(0, 2))
