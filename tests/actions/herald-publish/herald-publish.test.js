@@ -957,6 +957,21 @@ describe('herald-publish', () => {
       assert.deepStrictEqual(outputs(), {})
     })
 
+    it('fails when Herald answers the update with another ZIP', async (t) => {
+      const { core, outputs } = await coreWithOutputs(t)
+      const other = '99999999-2222-4333-8444-555555555555'
+      const { fetch } = heraldFetch([
+        ...FRESH.slice(0, 3),
+        { method: 'PATCH', path: API.version, body: { version: '2.2.2', status: 'published', zip_id: other } },
+      ])
+
+      await assert.rejects(
+        runHeraldPublish({ core, env: publishEnv(), fetch, cwd: checkoutWith(), now: NOW }),
+        /Herald answered the update of gift-aid 2\.2\.2 with status 'published' and the ZIP 99999999.*not 'published' and 11111111/
+      )
+      assert.deepStrictEqual(outputs(), {})
+    })
+
     it('says an existing version is as it was when the update is refused', async (t) => {
       const { core } = await coreWithOutputs(t)
       const { fetch } = heraldFetch([
