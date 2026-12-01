@@ -551,6 +551,45 @@ describe('herald-publish', () => {
       assert.deepStrictEqual(calls(requests), ['GET /api/v1/products/gift-aid/versions/2.2.2', 'POST /api/v1/zips/upload'])
     })
 
+    it('does not say Herald holds nothing when the upload got no answer', async (t) => {
+      const { core } = await coreWithOutputs(t)
+      const recorded = heraldFetch([FRESH[1]])
+      const fetch = (url, options = {}) => {
+        if (url === API.upload) {
+          throw new TypeError('fetch failed', { cause: new Error('socket hang up') })
+        }
+
+        return recorded.fetch(url, options)
+      }
+
+      await assert.rejects(
+        runHeraldPublish({ core, env: publishEnv(), fetch, cwd: checkoutWith(), now: NOW }),
+        (error) => {
+          assert.match(error.message, /Uploading give-gift-aid\.zip to Herald failed \(no answer: socket hang up\)/)
+          assert.match(error.message, /may have stored the ZIP all the same.*No version was changed/)
+          assert.doesNotMatch(error.message, /Nothing was published/)
+
+          return true
+        }
+      )
+    })
+
+    it('does not say Herald holds nothing when the upload answer names no ZIP', async (t) => {
+      const { core } = await coreWithOutputs(t)
+      const { fetch } = heraldFetch([FRESH[1], { method: 'POST', path: API.upload, status: 201, body: {} }])
+
+      await assert.rejects(
+        runHeraldPublish({ core, env: publishEnv(), fetch, cwd: checkoutWith(), now: NOW }),
+        (error) => {
+          assert.match(error.message, /Uploading give-gift-aid\.zip to Herald failed \(HTTP 201: \{\}\)/)
+          assert.match(error.message, /may have stored the ZIP all the same/)
+          assert.doesNotMatch(error.message, /Nothing was published/)
+
+          return true
+        }
+      )
+    })
+
     it('says so when Herald does not answer', async (t) => {
       const { core } = await coreWithOutputs(t)
       const fetch = async () => {
@@ -655,7 +694,25 @@ describe('herald-publish', () => {
 
       await assert.rejects(
         runHeraldPublish({ core, env: publishEnv(), fetch, cwd: checkoutWith(), now: NOW }),
-        /failed \(HTTP 400: changelog too long\)\. The version was created as a draft.*it is not published/
+        /failed \(HTTP 400: changelog too long\)\. The version was created as a draft with the ZIP 11111111.* and is still that draft/
+      )
+    })
+
+    it('does not say a new draft is not a draft when Herald refuses the update', async (t) => {
+      const { core } = await coreWithOutputs(t)
+      const { fetch } = heraldFetch([
+        ...FRESH.slice(0, 3),
+        { method: 'PATCH', path: API.version, status: 400, body: { error: 'changelog too long' } },
+      ])
+
+      await assert.rejects(
+        runHeraldPublish({ core, env: publishEnv({ INPUT_STATUS: 'draft' }), fetch, cwd: checkoutWith(), now: NOW }),
+        (error) => {
+          assert.match(error.message, /The version was created as a draft with the ZIP 11111111.* and is still that draft: the update was not applied\.$/)
+          assert.doesNotMatch(error.message, /is not draft/)
+
+          return true
+        }
       )
     })
 
@@ -683,7 +740,27 @@ describe('herald-publish', () => {
 
       await assert.rejects(
         runHeraldPublish({ core, env: publishEnv(), fetch, cwd: checkoutWith(), now: NOW }),
-        /failed \(HTTP 403: forbidden\)\. The version is as it was/
+        /failed \(HTTP 403: forbidden\)\. The version is as it was.*ZIP 11111111.*with no version pointing at it/
+      )
+    })
+
+    it('does not say no version points at a ZIP Herald already held when the update is refused', async (t) => {
+      const { core } = await coreWithOutputs(t)
+      // The version already points at these bytes: a rerun whose build came out identical.
+      const { fetch } = heraldFetch([
+        { method: 'POST', path: API.upload, status: 400, body: { error: `a ZIP with this content already exists (id: ${ZIP_ID})` } },
+        { method: 'GET', path: API.version, body: { ...CREATED, status: 'published', changelog: '* Fix - One thing.' } },
+        { method: 'PATCH', path: API.version, status: 403, body: { error: 'forbidden' } },
+      ])
+
+      await assert.rejects(
+        runHeraldPublish({ core, env: publishEnv(), fetch, cwd: checkoutWith(), now: NOW }),
+        (error) => {
+          assert.match(error.message, /failed \(HTTP 403: forbidden\)\. The version is as it was.*ZIP 11111111/)
+          assert.doesNotMatch(error.message, /no version pointing at it/)
+
+          return true
+        }
       )
     })
   })

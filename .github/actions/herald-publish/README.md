@@ -167,8 +167,9 @@ A run can be repeated after a late failure, for the same version:
   action goes on to the update.
 
 When a step fails, the error says what Herald holds at that point. That is nothing, the ZIP with no
-version pointing at it, or a new version left as a draft. When Herald did not answer a write, or
-answered with a server error, the error says that what Herald holds is not known.
+version changed, or a new version left as a draft. Only a refusal from Herald (an HTTP 4xx) shows
+that a write was not applied. When Herald did not answer a write, or answered with a server error,
+the error says that what Herald holds is not known.
 
 Skip the step for a version whose GitHub release already exists, as the example at the top does with
 release-merge's

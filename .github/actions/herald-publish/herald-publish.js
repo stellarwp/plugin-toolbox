@@ -26,7 +26,7 @@ const zlib = require('node:zlib')
 
 const { STELLARWP_VERSION_PATTERN } = require('../../lib/versions.js')
 
-/** Closes every error message raised before the first write. */
+/** Closes every error message raised with nothing of this run written to Herald. */
 const NOTHING = 'Nothing was published to Herald.'
 
 /** The states a Herald version can be in. Only a published version is served to customers. */
@@ -482,15 +482,16 @@ function failure(answer) {
 }
 
 /**
- * Whether a failed write may have been applied all the same: Herald did not answer, or answered
- * with a server error. A refusal (4xx) wrote nothing.
+ * Whether a failed write may have been applied all the same. Only a refusal (4xx) says that Herald
+ * wrote nothing. No answer, a server error, or an answer of a shape the action does not expect
+ * leaves it unknown.
  *
  * @param {{status: number}} answer What `send` returned.
  *
  * @returns {boolean} True when what Herald holds is not known.
  */
 function unconfirmed(answer) {
-  return answer.status === 0 || answer.status >= 500
+  return answer.status < 400 || answer.status >= 500
 }
 
 /**
@@ -505,7 +506,8 @@ function unconfirmed(answer) {
  * @param {string}   options.apiKey The Herald key.
  * @param {object}   options.zip    What `readZip` returned.
  *
- * @throws {Error} When the upload fails for any reason but a duplicate.
+ * @throws {Error} When the upload fails for any reason but a duplicate. A refused upload stored
+ *                 nothing; any other failure may have left the ZIP in Herald, and the error says so.
  *
  * @returns {Promise<{id: string, sha256: string, meta: object|null, reused: boolean}>} The ZIP
  *          record. `sha256` is empty and `meta` null for a reused record.
@@ -532,7 +534,9 @@ async function uploadZip({ fetch, base, apiKey, zip }) {
     return { id: duplicate[1], sha256: '', meta: null, reused: true }
   }
 
-  throw new Error(`Uploading ${zip.name} to Herald failed (${failure(answer)}). ${NOTHING}`)
+  const left = unconfirmed(answer) ? 'Herald may have stored the ZIP all the same. No version was changed.' : NOTHING
+
+  throw new Error(`Uploading ${zip.name} to Herald failed (${failure(answer)}). ${left}`)
 }
 
 /**
@@ -653,11 +657,12 @@ async function runHeraldPublish({ core, env, fetch = globalThis.fetch, cwd = pro
   })
 
   if (answer.status !== 200) {
-    let left = `The version is as it was, and the ZIP ${uploaded.id} is in Herald with no version pointing at it.`
+    // A ZIP Herald already held may have a version pointing at it, this one included.
+    let left = `The version is as it was. The ZIP ${uploaded.id} is in Herald${uploaded.reused ? '' : ', with no version pointing at it'}.`
     if (unconfirmed(answer)) {
       left = `Herald did not confirm the update, so the version may or may not be ${status} with the ZIP ${uploaded.id}. Run it again: the version is updated, not created twice.`
     } else if (created) {
-      left = `The version was created as a draft with the ZIP ${uploaded.id}; it is not ${status}.`
+      left = `The version was created as a draft with the ZIP ${uploaded.id} and is still that draft: the update was not applied.`
     }
 
     throw new Error(`Updating ${product} ${version} in Herald failed (${failure(answer)}). ${left}`)
