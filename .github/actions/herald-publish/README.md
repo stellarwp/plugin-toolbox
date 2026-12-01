@@ -43,18 +43,37 @@ deploy the action runs after the build and before
 workflow says where the release goes. `product` is the slug of the product in Herald, which is not
 always the repository's name. The product has to exist: the action creates versions, never products.
 
-The step runs only where the key exists. A step's `if` cannot read a secret, so the job says whether
-there is one:
+## Setting it up
 
-```yaml
-jobs:
-  release:
-    env:
-      HERALD_CONFIGURED: ${{ secrets.HERALD_API_KEY != '' }}
-```
+Herald is set up once, and then each workflow gets the step. An administrator of the Herald instance
+does steps 1 and 2: other roles there are read-only and do not see API Keys.
 
-The key is meant to be an organization secret, created once and made available to the repositories
-that release to Herald. A repository the secret does not reach skips the step and deploys as before.
+1. **The product exists in Herald.** On the Products page, check the slug under the product's name,
+   or create the product. That slug is the `product` input.
+2. **Create a key of scope `ci`.** In Herald, open API Keys, click New API Key and choose the CI
+   scope. Copy the key: Herald shows it once.
+3. **Store the key as the `HERALD_API_KEY` secret.**
+   - For every repository of an organization, which is how a production key is meant to be kept: an
+     organization owner creates it under the organization's Settings → Secrets and variables →
+     Actions → New organization secret, and chooses the repositories that release to Herald. Or:
+     `gh secret set HERALD_API_KEY --org <org> --visibility selected --repos <repo>,<repo>`.
+   - For one repository, to try the step out: its Settings → Secrets and variables → Actions → New
+     repository secret. Or: `gh secret set HERALD_API_KEY -R <owner>/<repo>`.
+4. **Add the step to the deploy workflow,** as in the example above, with `herald-url` and `product`.
+5. **Say in the job whether the key exists.** A step's `if` cannot read a secret, so the job sets a
+   value the step's `if` reads:
+
+   ```yaml
+   jobs:
+     release:
+       env:
+         HERALD_CONFIGURED: ${{ secrets.HERALD_API_KEY != '' }}
+   ```
+
+A repository the secret does not reach skips the step and deploys as before.
+
+To try the step out before a real release, use a staging Herald: its address in `herald-url`, a key
+created there, and a product made for the test. A key works only in the instance that created it.
 
 ## What it does
 
