@@ -133,6 +133,12 @@ jobs:
 
       # The oldest PHP the plugin supports, so the vendor directory pup build installs runs on it.
       - uses: shivammathur/setup-php@eb7c497e18156a6bbabfef1d3a82760b9eda3962 # 2.40.0
+        # Blacksmith reports itself as self-hosted, so setup-php would apt-install PHP from the
+        # Launchpad PPA on every run and fail with only "Could not setup PHP" when Launchpad is down.
+        # use_builds_cache downloads the prebuilt PHP that GitHub-hosted runners get instead. Elsewhere
+        # it stays empty: setup-php reads an explicit 'false' as "use the PPA", even on GitHub-hosted.
+        env:
+          use_builds_cache: ${{ startsWith(runner.name, 'blacksmith-') && 'true' || '' }}
         with:
           php-version: '7.4'
           extensions: mbstring, intl
