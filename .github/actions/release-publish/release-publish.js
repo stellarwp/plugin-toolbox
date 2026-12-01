@@ -487,7 +487,8 @@ async function runPublish({ github, core, env, cwd = process.cwd() }) {
   core.setOutput('published', 'true')
   core.setOutput('release-url', release.html_url)
   core.setOutput('sha', sha)
-  const attached = files.length === 0 ? '' : `, with ${files.map((asset) => asset.name).join(', ')}`
+  // A file name is a code span: it is not a link, and one with Markdown in it shows as it is.
+  const attached = files.length === 0 ? '' : `, with ${files.map((asset) => `\`${asset.name}\``).join(', ')}`
   await core.summary
     .addRaw(`- **GitHub release:** [${version}](${release.html_url}) published at ${commitLink(url, sha)}${attached}.`, true)
     .write()

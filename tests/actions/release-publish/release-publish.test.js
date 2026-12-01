@@ -364,7 +364,8 @@ describe('release-publish', () => {
       assert.deepStrictEqual(requests[9].body, { draft: false, name: '4.17.0', make_latest: 'true' })
       assert.deepStrictEqual(outputs(), { published: 'true', 'release-url': RELEASE_URL, sha: SHA })
       assert.match(logged(), /Attached plugin\.zip.*Attached plugin\.pot/s)
-      assert.match(summary(), /published at \[0123456\]\(.*\), with plugin\.zip, plugin\.pot\.$/m)
+      // File names are code spans, so one with Markdown in it shows as it is.
+      assert.match(summary(), /published at \[0123456\]\(.*\), with `plugin\.zip`, `plugin\.pot`\.$/m)
     })
 
     it('deletes the draft when an upload fails, leaving no release and no tag', async (t) => {
