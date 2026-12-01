@@ -20,9 +20,15 @@ inputs:
     required: true
   pot-path:
     description: >-
-      The POT file, relative to the workspace, e.g. `languages/my-plugin.pot`. Its name is the name it
+      The POT file, relative to the checkout, e.g. `languages/my-plugin.pot`. Its name is the name it
       has on the server. Empty means `<Domain Path>/<Text Domain>.pot` from the header of the plugin
-      file at the top of the workspace.
+      file at the top of the checkout.
+    required: false
+    default: ''
+  working-directory:
+    description: >-
+      Where the repository is checked out: a directory inside the workspace, relative to it or
+      absolute, e.g. `plugin`. Empty is the workspace.
     required: false
     default: ''
   remote-folder:
@@ -79,6 +85,7 @@ runs:
         # never part of the program.
         INPUT_PROJECT: ${{ inputs.project }}
         INPUT_POT_PATH: ${{ inputs.pot-path }}
+        INPUT_WORKING_DIRECTORY: ${{ inputs.working-directory }}
         INPUT_REMOTE_FOLDER: ${{ inputs.remote-folder }}
         INPUT_HOST: ${{ inputs.host }}
         INPUT_USER: ${{ inputs.user }}

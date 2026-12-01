@@ -13,8 +13,10 @@
  */
 
 const crypto = require('node:crypto')
+const path = require('node:path')
 
 const { readPluginHeader } = require('../../lib/plugin-header.js')
+const { readWorkingDirectory } = require('../../lib/workspace.js')
 
 /** What was not done, to close every error message. */
 const WHAT = 'Nothing was sent to the translations server.'
@@ -39,7 +41,7 @@ const RULES = {
   },
   'pot-path': {
     pattern: new RegExp(`^((?:${PART}/)*${PART}\\.pot)$`),
-    shape: 'the path of a .pot file relative to the workspace, such as languages/my-plugin.pot',
+    shape: 'the path of a .pot file relative to the checkout, such as languages/my-plugin.pot',
   },
   'remote-folder': {
     pattern: new RegExp(`^(${PARTS})/?$`),
@@ -103,24 +105,59 @@ function readInput(env, name) {
 }
 
 /**
- * Where the POT is when `pot-path` is empty: `<Domain Path>/<Text Domain>.pot`, from the header of
- * the plugin file at the top of the workspace. The result is checked like a given `pot-path`.
+ * Reads `working-directory`: where the repository is checked out. Empty is the workspace.
  *
- * @param {object} env The environment, holding `GITHUB_WORKSPACE`.
+ * The copy step runs in a container that sees only the workspace, and builds a shell command from
+ * the POT's path. So the checkout has to be inside the workspace, and its path from there is
+ * checked like the other paths.
+ *
+ * @param {object} env The environment, holding `INPUT_WORKING_DIRECTORY` and `GITHUB_WORKSPACE`.
+ *
+ * @throws {Error} When it is not a directory, is outside the workspace, or is not plain names.
+ *
+ * @returns {{dir: string|undefined, prefix: string}} The checkout, and what goes before a path
+ *          relative to it to make the path relative to the workspace: empty, or ending in `/`.
+ */
+function readCheckout(env) {
+  const given = String(env.INPUT_WORKING_DIRECTORY ?? '').trim()
+  if (given === '') {
+    return { dir: env.GITHUB_WORKSPACE, prefix: '' }
+  }
+
+  // The step runs in the workspace, like every step of a composite action.
+  const workspace = env.GITHUB_WORKSPACE || process.cwd()
+  const dir = readWorkingDirectory(given, { base: workspace, what: WHAT })
+  const relative = path.relative(workspace, dir).split(path.sep).join('/')
+
+  if (relative !== '' && !new RegExp(`^${PARTS}$`).test(relative)) {
+    throw new Error(
+      `working-directory '${given}' is not a directory inside the workspace, such as plugin: each part of its ` +
+        `path takes letters, digits, ., _ and -, and does not start with . or -. ${WHAT}`
+    )
+  }
+
+  return { dir, prefix: relative === '' ? '' : `${relative}/` }
+}
+
+/**
+ * Where the POT is when `pot-path` is empty: `<Domain Path>/<Text Domain>.pot`, from the header of
+ * the plugin file at the top of the checkout. The result is checked like a given `pot-path`.
+ *
+ * @param {string|undefined} dir The checkout; undefined when `GITHUB_WORKSPACE` is not set.
  *
  * @throws {Error} When no plugin file is found, or its header has no Text Domain or Domain Path.
  *
- * @returns {string} The POT's path, relative to the workspace.
+ * @returns {string} The POT's path, relative to the checkout.
  */
-function defaultPotPath(env) {
+function defaultPotPath(dir) {
   const pass = `Pass pot-path. ${WHAT}`
-  if (!env.GITHUB_WORKSPACE) {
+  if (!dir) {
     throw new Error(`pot-path is empty and GITHUB_WORKSPACE is not set, so no plugin header can be read. ${pass}`)
   }
-  const header = readPluginHeader(env.GITHUB_WORKSPACE)
+  const header = readPluginHeader(dir)
 
   if (header === null) {
-    throw new Error(`pot-path is empty and no PHP file at the top of the workspace has a Plugin Name header. ${pass}`)
+    throw new Error(`pot-path is empty and no PHP file at the top of the checkout has a Plugin Name header. ${pass}`)
   }
   if (!header.textDomain) {
     throw new Error(`pot-path is empty and ${header.file} has no Text Domain header. ${pass}`)
@@ -145,7 +182,8 @@ function defaultPotPath(env) {
  * @returns {Object<string, string>} The step's outputs, by name.
  */
 function readInputs(env, buildId = crypto.randomBytes(16).toString('hex')) {
-  const withPot = { ...env, INPUT_POT_PATH: String(env.INPUT_POT_PATH ?? '').trim() || defaultPotPath(env) }
+  const { dir, prefix } = readCheckout(env)
+  const withPot = { ...env, INPUT_POT_PATH: String(env.INPUT_POT_PATH ?? '').trim() || defaultPotPath(dir) }
   const read = Object.fromEntries(Object.keys(RULES).map((name) => [name, readInput(withPot, name)]))
 
   if (!BUILD_ID.test(buildId)) {
@@ -160,7 +198,8 @@ function readInputs(env, buildId = crypto.randomBytes(16).toString('hex')) {
   // it is handed to those steps as a key, never placed in a command.
   return {
     project: read.project,
-    'pot-path': read['pot-path'],
+    // Relative to the workspace, which is where the copy step reads it from.
+    'pot-path': `${prefix}${read['pot-path']}`,
     host: read.host,
     user: read.user,
     'remote-path': remotePath,

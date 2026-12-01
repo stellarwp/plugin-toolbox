@@ -38,9 +38,41 @@ A composite action cannot read secrets, so the caller passes them. Generate the 
 step: the action only sends the file.
 
 With `pot-path` empty, the POT is `<Domain Path>/<Text Domain>.pot`, read from the header of the
-plugin file: the first PHP file at the top of the workspace with a `Plugin Name` header in its first
+plugin file: the first PHP file at the top of the checkout with a `Plugin Name` header in its first
 8 KiB. Leading and trailing slashes on `Domain Path` are dropped, so `/languages/` gives
 `languages/my-plugin.pot` for a `my-plugin` Text Domain. Pass `pot-path` for a POT that is somewhere else or named differently.
+
+## After generate-pot
+
+[generate-pot](../generate-pot) reports the POT it wrote as its `pot-path` output, relative to its
+`working-directory`. Pass both on, so this action sends that file:
+
+```yaml
+- id: pot
+  uses: stellarwp/plugin-toolbox/.github/actions/generate-pot@v1
+  with:
+    working-directory: plugin
+
+- if: steps.pot.outputs.changed == 'yes'
+  uses: stellarwp/plugin-toolbox/.github/actions/push-translations@v1
+  with:
+    working-directory: plugin
+    pot-path: ${{ steps.pot.outputs.pot-path }}
+    project: my-plugin
+    remote-folder: my-brand
+    host: ${{ secrets.TRANSLATIONS_DEPLOY_HOST }}
+    user: ${{ secrets.TRANSLATIONS_DEPLOY_USER }}
+    ssh-key: ${{ secrets.TRANSLATIONS_DEPLOY_SSH_KEY }}
+    pot-location: ${{ secrets.TRANSLATIONS_DEPLOY_POT_LOCATION }}
+```
+
+An empty `pot-path` here names the same file only when generate-pot ran with its `domain` and
+`source-path` inputs unset: this action reads the `Text Domain` of the plugin file at the top of the
+checkout, and takes no such inputs.
+
+`working-directory` is a directory inside the workspace, relative to it or absolute. `pot-path` and
+the plugin file are read there. The copy step runs in a container that sees only the workspace, so a
+checkout outside it is refused.
 
 ## One run at a time per project
 
@@ -102,6 +134,7 @@ Before anything is sent, with the input named in the message:
   would be read as a command option.
 - `project` or `remote-folder` that starts with `/`.
 - `pot-path` that is absolute or does not end in `.pot`, given or read from the plugin header.
+- `working-directory` that is not a directory, or is outside the workspace.
 - An empty `pot-path` when no plugin file is found, or its header has no `Text Domain` or no
   `Domain Path`.
 - `pot-location` that is not absolute.
@@ -116,7 +149,8 @@ secret.
 | Input | Required | Default | What it does |
 |---|---|---|---|
 | `project` | yes | | The GlotPress project path: `my-plugin`, or `my-brand/my-plugin` under a parent |
-| `pot-path` | no | `<Domain Path>/<Text Domain>.pot` from the plugin header | The POT file, relative to the workspace |
+| `pot-path` | no | `<Domain Path>/<Text Domain>.pot` from the plugin header | The POT file, relative to the checkout |
+| `working-directory` | no | the workspace | Where the repository is checked out: a directory inside the workspace, relative to it or absolute, e.g. `plugin` |
 | `remote-folder` | yes | | The folder under `pot-location` the POT is copied to, e.g. `my-brand` |
 | `host` | yes | | The server to connect to |
 | `user` | yes | | The user to connect as |

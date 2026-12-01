@@ -265,6 +265,61 @@ describe('the pot-path default', () => {
     assert.strictEqual(readInputs(env, BUILD_ID)['pot-path'], 'languages/give.pot')
   })
 
+  describe('with working-directory', () => {
+    /**
+     * A workspace with one plugin at its top and another checked out in `plugin/`.
+     *
+     * @returns {string} The workspace directory.
+     */
+    function workspaceWithCheckout() {
+      const dir = workspace(' * Text Domain: root\n * Domain Path: /lang')
+      fs.mkdirSync(path.join(dir, 'plugin'))
+      fs.writeFileSync(
+        path.join(dir, 'plugin', 'give.php'),
+        '<?php\n/**\n * Plugin Name: Give\n * Text Domain: give\n * Domain Path: /languages\n */\n'
+      )
+      return dir
+    }
+
+    it('reads a given pot-path relative to the checkout, and copies it by its path in the workspace', () => {
+      const env = { ...GIVE, INPUT_WORKING_DIRECTORY: 'plugin', GITHUB_WORKSPACE: workspaceWithCheckout() }
+      const read = readInputs(env, BUILD_ID)
+
+      assert.strictEqual(read['pot-path'], 'plugin/languages/give.pot')
+      assert.strictEqual(read['remote-pot'], '/home/deploy/pots/givewp/give.pot')
+      assert.strictEqual(read['result-file'], `give-${BUILD_ID}`)
+    })
+
+    it('reads the plugin header in the checkout when pot-path is empty', () => {
+      const env = { ...GIVE, INPUT_POT_PATH: '', INPUT_WORKING_DIRECTORY: 'plugin', GITHUB_WORKSPACE: workspaceWithCheckout() }
+
+      assert.strictEqual(readInputs(env, BUILD_ID)['pot-path'], 'plugin/languages/give.pot')
+    })
+
+    it('takes ./, a trailing /, an absolute path inside the workspace, and . for the workspace', () => {
+      const dir = workspaceWithCheckout()
+      const potPath = (given) =>
+        readInputs({ ...GIVE, INPUT_WORKING_DIRECTORY: given, GITHUB_WORKSPACE: dir }, BUILD_ID)['pot-path']
+
+      assert.strictEqual(potPath(' ./plugin/\n'), 'plugin/languages/give.pot')
+      assert.strictEqual(potPath(path.join(dir, 'plugin')), 'plugin/languages/give.pot')
+      assert.strictEqual(potPath('.'), 'languages/give.pot')
+    })
+
+    it('refuses a working-directory that is missing, outside the workspace, or not plain names', () => {
+      const dir = workspaceWithCheckout()
+      fs.mkdirSync(path.join(dir, 'my plugin'))
+
+      for (const given of ['missing', '..', tempDir(), 'my plugin']) {
+        assert.throws(
+          () => readInputs({ ...GIVE, INPUT_WORKING_DIRECTORY: given, GITHUB_WORKSPACE: dir }, BUILD_ID),
+          /^Error: working-directory .*Nothing was sent to the translations server\.$/s,
+          given
+        )
+      }
+    })
+  })
+
   const refused = {
     'no plugin file': null,
     'no Text Domain': ' * Domain Path: /languages',
