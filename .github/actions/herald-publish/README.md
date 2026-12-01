@@ -45,8 +45,9 @@ always the repository's name. The product has to exist: the action creates versi
 
 ## Setting it up
 
-Herald is set up once, and then each workflow gets the step. An administrator of the Herald instance
-does steps 1 and 2: other roles there are read-only and do not see API Keys.
+Herald is set up once, and then each workflow gets the step. Step 2 needs an administrator of the
+Herald instance, the only role that sees API Keys. Creating a product in step 1 needs the
+contributor role or above.
 
 1. **The product exists in Herald.** On the Products page, check the slug under the product's name,
    or create the product. That slug is the `product` input.
@@ -101,8 +102,9 @@ warning.
 
 ## The changelog and the release date
 
-Herald fills both for a new version, from the entry of that version in the `readme.txt` inside the
-ZIP. The action sends neither when it creates the version, and then makes two corrections:
+Herald fills both for a new version, from the entry of that version in the ZIP. It reads the entry
+in `changelog.txt` when the ZIP has one, and in the Changelog section of `readme.txt` otherwise. The
+action sends neither when it creates the version, and then makes two corrections:
 
 - **The changelog.** Herald writes the entry with a header line above it, such as
   `= 4.17.0 | 2026-11-25 =`. The changelog field takes entries only, and a header in it can break the

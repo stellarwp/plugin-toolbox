@@ -45,7 +45,8 @@ const ZIP_RECORD = {
 
 /**
  * The version Herald answers a create with. It fills the changelog and the release date from the
- * entry of that version in the ZIP's readme.txt, and the changelog comes with a header line.
+ * entry of that version in the ZIP's changelog.txt or readme.txt, and the changelog comes with a
+ * header line.
  */
 const CREATED = {
   version: '2.2.2',

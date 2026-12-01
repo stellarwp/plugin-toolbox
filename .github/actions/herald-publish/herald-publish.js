@@ -10,8 +10,9 @@
  * after the build and before release-publish, so a failed upload leaves no GitHub release behind.
  *
  * Herald fills the changelog and the release date of a new version from the entry of that version
- * in the ZIP's readme.txt. The action keeps both, takes the version header out of the changelog,
- * and gives today's date to a version Herald found none for.
+ * in the ZIP: in its changelog.txt when it has one, in its readme.txt otherwise. The action keeps
+ * both, takes the version header out of the changelog, and gives today's date to a version Herald
+ * found none for.
  *
  * Running it again for the same version is safe: the version is updated, never created twice, and a
  * ZIP Herald already holds is reused.
@@ -616,7 +617,8 @@ async function runHeraldPublish({ core, env, fetch = globalThis.fetch, cwd = pro
   let created = false
   if (found.status === 404) {
     // Only the version and the ZIP: Herald fills the changelog and the release date from the entry
-    // of this version in the ZIP's readme.txt, and a date sent here would replace the readme's.
+    // of this version in the ZIP's changelog.txt or readme.txt, and a date sent here would replace
+    // that one.
     const answer = await send({ fetch, url: versions, method: 'POST', apiKey, json: { version, zip_id: uploaded.id } })
 
     // Two runs for one version: the other created it between the read and this call.
