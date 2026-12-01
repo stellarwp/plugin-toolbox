@@ -648,10 +648,18 @@ async function runHeraldPublish({ core, env, fetch = globalThis.fetch, cwd = pro
 
     // The other run may stop before its own update, so this one reads what was created and makes
     // the same corrections to the changelog and the release date. The update decides the outcome
-    // either way, so a read that fails here does not stop the run.
+    // either way, so a read that fails here does not stop the run: it warns that the corrections
+    // were not made.
     if (raced) {
       const again = await send({ fetch, url: versionUrl, apiKey })
       current = again.status === 200 ? again.data : null
+
+      if (current === null) {
+        core.warning(
+          `Another run created ${product} ${version}, and reading it failed (${failure(again)}). ` +
+            'Its changelog header and release date were not corrected: check them in Herald.'
+        )
+      }
     }
   }
 

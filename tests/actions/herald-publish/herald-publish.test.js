@@ -542,8 +542,8 @@ describe('herald-publish', () => {
       assert.strictEqual(outputs().created, 'false')
     })
 
-    it('goes on to the update when the version another run created cannot be read', async (t) => {
-      const { core, outputs } = await coreWithOutputs(t)
+    it('goes on to the update with a warning when the version another run created cannot be read', async (t) => {
+      const { core, outputs, logged } = await coreWithOutputs(t)
       const { fetch, requests } = heraldFetch([
         FRESH[0],
         FRESH[1],
@@ -555,6 +555,10 @@ describe('herald-publish', () => {
 
       assert.deepStrictEqual(requests.at(-1).body, { zip_id: ZIP_ID, status: 'published' })
       assert.strictEqual(outputs().created, 'false')
+      assert.match(
+        logged(),
+        /::warning::Another run created gift-aid 2\.2\.2, and reading it failed \(HTTP 404: version '2\.2\.2' not found\)\. Its changelog header and release date were not corrected: check them in Herald\./
+      )
     })
   })
 

@@ -194,7 +194,9 @@ A run can be repeated after a late failure, for the same version:
   [refuses bytes it already stores](https://github.com/stellarwp/herald/blob/e324034b3f18acc4c2ea806ac7d5ee2fdd6f0870/crates/herald-server/src/routes/zip_upload.rs#L73-L79)
   and names the record in the refusal. The action takes that id and goes on.
 - **Another run created the version in between.** The create is refused as a duplicate. The action
-  reads the version the other run created and goes on to the update.
+  reads the version the other run created and goes on to the update. When that read fails, the
+  update still runs, with a warning that the changelog header and the release date were not
+  corrected.
 
 When a step fails, the error says what Herald holds at that point. That is nothing, the ZIP with no
 version changed, or a new version left as a draft.
