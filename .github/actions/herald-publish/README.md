@@ -23,9 +23,8 @@ deploy the action runs after the build and before
 # Build the plugin here, from the merged commit.
 
 - uses: stellarwp/plugin-toolbox/.github/actions/herald-publish@v1
-  if: steps.merge.outputs.already-published == 'no'
+  if: env.HERALD_CONFIGURED == 'true' && steps.merge.outputs.already-published == 'no'
   with:
-    herald-url: ${{ vars.HERALD_URL }}
     product: my-plugin
     version: ${{ inputs.version }}
     zip: build/my-plugin.zip
@@ -41,6 +40,21 @@ deploy the action runs after the build and before
 
 `product` is the slug of the product in Herald, which is not always the repository's name. The
 product has to exist: the action creates versions, never products.
+
+The step runs only where the key exists. A step's `if` cannot read a secret, so the job says whether
+there is one:
+
+```yaml
+jobs:
+  release:
+    env:
+      HERALD_CONFIGURED: ${{ secrets.HERALD_API_KEY != '' }}
+```
+
+The key is meant to be an organization secret, created once and made available to the repositories
+that release to Herald. A repository the secret does not reach skips the step and deploys as before.
+The address needs no setup: the action goes to the production Herald unless `herald-url` says
+otherwise.
 
 ## What it does
 
@@ -58,7 +72,8 @@ product has to exist: the action creates versions, never products.
 7. Checks that Herald's answer shows the status and the ZIP it asked for, and fails when it does
    not.
 
-The run log and the job summary show the ZIP id and its SHA-256.
+The run log and the job summary show the ZIP id, its SHA-256 and a link to the product's versions in
+the Herald dashboard. Herald has no page per version; that page lists them newest first.
 
 The version of step 2 is read where WordPress finds it. That is a `.php` right inside the top folder
 with a `Plugin Name` header, or the `style.css` of a theme. When the action cannot read it, the
@@ -103,7 +118,7 @@ own version instead of the entries.
 
 | Input | Required | Default | What it is |
 |---|---|---|---|
-| `herald-url` | yes | | The address of the Herald instance. HTTPS, or plain HTTP for `localhost`. |
+| `herald-url` | no | `https://herald.nexcess.com` | The address of the Herald instance. Pass another one to test against a staging Herald. HTTPS, or plain HTTP for `localhost`. An empty value is refused. |
 | `product` | yes | | The slug of the product in Herald. |
 | `version` | yes | | The version being released: three or four numeric parts. |
 | `zip` | yes | | The build to upload, a `.zip` path relative to the checkout. |
@@ -119,6 +134,7 @@ own version instead of the entries.
 | `sha256` | The SHA-256 Herald computed for the ZIP. Empty when Herald already held the same bytes. |
 | `status` | The status the version was left in. |
 | `created` | `true` when the version was created, `false` when it existed and was updated. |
+| `versions-url` | The page of the Herald dashboard that lists the product's versions, newest first. |
 
 ## Running it again
 

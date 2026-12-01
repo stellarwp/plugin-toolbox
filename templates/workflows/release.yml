@@ -50,6 +50,10 @@ jobs:
     environment: live
     permissions:
       contents: write # release-merge writes the merges, release-publish creates the tag and the release
+    # For the herald-publish step below: the secrets context is not available in a step's `if`, so
+    # whether the Herald key exists is decided here.
+    # env:
+    #   HERALD_CONFIGURED: ${{ secrets.HERALD_API_KEY != '' }}
     steps:
       # The environment's branch policy protects the branch the run was started on, not the input.
       # The two have to be the same branch, so the policy covers what is actually merged and
@@ -84,13 +88,14 @@ jobs:
           persist-credentials: false
 
       # For a product sold through Herald: upload the build and publish the version there before the
-      # GitHub release, so a failed upload leaves no release behind. As a secret of the environment
-      # above, the key is read only by a run that environment accepts. The condition skips the rerun
-      # of a version already published, which would replace a ZIP customers are downloading.
+      # GitHub release, so a failed upload leaves no release behind. The key is the HERALD_API_KEY
+      # secret, of the organization or of the environment above. The condition runs the step only
+      # where that secret exists, and skips the rerun of a version already published, which would
+      # replace a ZIP customers are downloading. It needs the HERALD_CONFIGURED line of the job's
+      # `env` above.
       # - uses: stellarwp/plugin-toolbox/.github/actions/herald-publish@v1
-      #   if: steps.merge.outputs.already-published == 'no'
+      #   if: env.HERALD_CONFIGURED == 'true' && steps.merge.outputs.already-published == 'no'
       #   with:
-      #     herald-url: ${{ vars.HERALD_URL }}
       #     product: my-plugin
       #     version: ${{ inputs.version }}
       #     zip: build/my-plugin.zip

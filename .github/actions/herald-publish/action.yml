@@ -12,9 +12,11 @@ description: Uploads a plugin ZIP to Herald and publishes it as a version of a p
 inputs:
   herald-url:
     description: >-
-      The address of the Herald instance, e.g. `https://herald.example.com`. HTTPS, since the API key
-      goes in every request; plain HTTP is accepted for `localhost` only.
-    required: true
+      The address of the Herald instance. The production Herald when left out; pass another address
+      to test against a staging one. HTTPS, since the API key goes in every request; plain HTTP is
+      accepted for `localhost` only. An empty value is refused rather than taken as production.
+    required: false
+    default: 'https://herald.nexcess.com'
   product:
     description: 'The slug of the product in Herald, as its Products page shows it.'
     required: true
@@ -60,6 +62,9 @@ outputs:
   created:
     description: '`true` when the version was created, `false` when it existed and was updated.'
     value: ${{ steps.publish.outputs.created }}
+  versions-url:
+    description: "The page of the Herald dashboard that lists the product's versions, newest first."
+    value: ${{ steps.publish.outputs.versions-url }}
 
 runs:
   using: 'composite'

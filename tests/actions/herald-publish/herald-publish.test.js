@@ -31,6 +31,9 @@ const API = {
 }
 
 const ZIP_ID = '11111111-2222-4333-8444-555555555555'
+
+/** The page of the Herald dashboard that lists the product's versions, newest first. */
+const VERSIONS_URL = `${BASE}/admin/products/gift-aid/versions`
 const SHA256 = 'ab'.repeat(32)
 
 /** The ZIP record Herald answers an upload with: it reads the plugin header of what it stores. */
@@ -228,8 +231,24 @@ describe('herald-publish', () => {
       assert.throws(() => readUrl('https://herald.example.com/?key=1'), /address only/)
     })
 
+    it('links the versions page of the product, with a slug that needs encoding kept safe', async (t) => {
+      const { core, outputs } = await coreWithOutputs(t)
+      const product = 'gift aid'.replace(' ', '%')
+      const base = `${BASE}/api/v1/products/${encodeURIComponent(product)}/versions`
+      const { fetch } = heraldFetch([
+        FRESH[0],
+        { method: 'GET', path: `${base}/2.2.2`, status: 404, body: { error: "version '2.2.2' not found" } },
+        { method: 'POST', path: base, status: 201, body: CREATED },
+        { method: 'PATCH', path: `${base}/2.2.2`, body: { version: '2.2.2', status: 'published', zip_id: ZIP_ID } },
+      ])
+
+      await runHeraldPublish({ core, env: publishEnv({ INPUT_PRODUCT: product }), fetch, cwd: checkoutWith(), now: NOW })
+
+      assert.strictEqual(outputs()['versions-url'], `${BASE}/admin/products/gift%25aid/versions`)
+    })
+
     it('refuses an empty address and one that is not a URL', () => {
-      assert.throws(() => readUrl(''), /No herald-url was given/)
+      assert.throws(() => readUrl(''), /herald-url is empty.*leave the input out for the production one/)
       assert.throws(() => readUrl('herald'), /is not a URL/)
     })
 
@@ -348,8 +367,9 @@ describe('herald-publish', () => {
       })
       assert.ok(sent.every((options) => options.headers.authorization === 'Bearer herald-ci-key'))
       assert.ok(sent.every((options) => options.redirect === 'error'))
-      assert.deepStrictEqual(outputs(), { 'zip-id': ZIP_ID, sha256: SHA256, status: 'published', created: 'true' })
-      assert.match(summary(), /`gift-aid` 2\.2\.2 is published, created with the ZIP/)
+      assert.deepStrictEqual(outputs(), { 'zip-id': ZIP_ID, sha256: SHA256, status: 'published', created: 'true', 'versions-url': VERSIONS_URL })
+      assert.match(summary(), /`gift-aid` 2\.2\.2 is published, created with the ZIP.*: https:\/\/herald\.test\/admin\/products\/gift-aid\/versions/)
+      assert.match(logged(), /gift-aid 2\.2\.2 is published in Herald with the ZIP 11111111.*: https:\/\/herald\.test\/admin\/products\/gift-aid\/versions/)
       assert.match(logged(), /Uploaded give-gift-aid\.zip as 11111111/)
       assert.match(logged(), /Took the version header out of the changelog/)
     })
@@ -445,7 +465,7 @@ describe('herald-publish', () => {
         status: 'published',
         changelog: '* Fix - One thing.\n* New - Another thing.',
       })
-      assert.deepStrictEqual(outputs(), { 'zip-id': ZIP_ID, sha256: '', status: 'published', created: 'false' })
+      assert.deepStrictEqual(outputs(), { 'zip-id': ZIP_ID, sha256: '', status: 'published', created: 'false', 'versions-url': VERSIONS_URL })
       assert.match(logged(), /already holds give-gift-aid\.zip as 11111111.*reusing it/)
     })
   })

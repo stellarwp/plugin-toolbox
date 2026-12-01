@@ -91,7 +91,9 @@ function readUrl(url) {
   const trimmed = String(url ?? '').trim()
 
   if (trimmed === '') {
-    throw new Error(`No herald-url was given: pass the address of the Herald instance. ${NOTHING}`)
+    throw new Error(
+      `herald-url is empty: pass the address of the Herald instance, or leave the input out for the production one. ${NOTHING}`
+    )
   }
 
   let parsed
@@ -668,15 +670,19 @@ async function runHeraldPublish({ core, env, fetch = globalThis.fetch, cwd = pro
     )
   }
 
-  core.info(`${product} ${version} is ${status} in Herald with the ZIP ${uploaded.id}.`)
+  // Herald has no page per version. The product's versions page lists them newest first.
+  const versionsUrl = `${base}/admin/products/${encodeURIComponent(product)}/versions`
+
+  core.info(`${product} ${version} is ${status} in Herald with the ZIP ${uploaded.id}: ${versionsUrl}`)
   core.setOutput('zip-id', uploaded.id)
   core.setOutput('sha256', uploaded.sha256)
   core.setOutput('status', status)
   core.setOutput('created', created ? 'true' : 'false')
+  core.setOutput('versions-url', versionsUrl)
   await core.summary
     .addRaw(
       `Herald: \`${product}\` ${version} is ${status}, ${created ? 'created' : 'updated'} with the ZIP \`${uploaded.id}\`` +
-        `${uploaded.sha256 === '' ? '' : ` (sha256 \`${uploaded.sha256}\`)`}.`,
+        `${uploaded.sha256 === '' ? '' : ` (sha256 \`${uploaded.sha256}\`)`}: ${versionsUrl}`,
       true
     )
     .write()
