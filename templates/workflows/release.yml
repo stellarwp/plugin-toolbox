@@ -88,11 +88,11 @@ jobs:
           persist-credentials: false
 
       # For a product sold through Herald: upload the build and publish the version there before the
-      # GitHub release, so a failed upload leaves no release behind. The key is the HERALD_API_KEY
-      # secret, of the organization or of the environment above. The condition runs the step only
-      # where that secret exists, and skips the rerun of a version already published, which would
-      # replace a ZIP customers are downloading. It needs the HERALD_CONFIGURED line of the job's
-      # `env` above.
+      # GitHub release, so a failed upload leaves no release behind. The step goes after the one
+      # that builds the ZIP, which it reads from the checkout. The key is the HERALD_API_KEY secret,
+      # of the organization or of the environment above. The condition runs the step only where that
+      # secret exists, and skips the rerun of a version already published, which would replace a ZIP
+      # customers are downloading. It needs the HERALD_CONFIGURED line of the job's `env` above.
       # - uses: stellarwp/plugin-toolbox/.github/actions/herald-publish@v1
       #   if: env.HERALD_CONFIGURED == 'true' && steps.merge.outputs.already-published == 'no'
       #   with:
