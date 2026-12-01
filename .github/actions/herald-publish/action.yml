@@ -14,7 +14,7 @@ inputs:
     description: >-
       The address of the Herald instance to publish to, e.g. `https://herald.example.com`. There is
       no default: the caller names it. HTTPS, since the API key goes in every request; plain HTTP is
-      accepted for `localhost` only.
+      accepted for the machine itself only (`localhost`, `127.0.0.1` or `[::1]`).
     required: true
   product-slug:
     description: 'The slug of the product in Herald, as its Products page shows it.'

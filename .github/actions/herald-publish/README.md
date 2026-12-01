@@ -166,7 +166,7 @@ own version instead of the entries.
 
 | Input | Required | Default | What it is |
 |---|---|---|---|
-| `herald-url` | yes | | The address of the Herald instance to publish to. HTTPS, or plain HTTP for `localhost`. |
+| `herald-url` | yes | | The address of the Herald instance to publish to. HTTPS, or plain HTTP for a Herald on the same machine. |
 | `product-slug` | yes | | The slug of the product in Herald. |
 | `version` | yes | | The version being released: three or four numeric parts. |
 | `zip` | yes | | The build to upload, a `.zip` path relative to the checkout. A step before this one builds it. |

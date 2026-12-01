@@ -256,6 +256,8 @@ describe('herald-publish', () => {
 
     it('takes plain HTTP for a Herald on the same machine', () => {
       assert.strictEqual(readUrl('http://localhost:3000'), 'http://localhost:3000')
+      assert.strictEqual(readUrl('http://127.0.0.1:3000'), 'http://127.0.0.1:3000')
+      assert.strictEqual(readUrl('http://[::1]:3000'), 'http://[::1]:3000')
     })
 
     it('refuses an address with credentials or a query', () => {

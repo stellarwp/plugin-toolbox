@@ -103,7 +103,7 @@ function readUrl(url) {
     throw new Error(`herald-url '${trimmed}' is not a URL. ${NOTHING}`)
   }
 
-  const local = ['localhost', '127.0.0.1'].includes(parsed.hostname)
+  const local = ['localhost', '127.0.0.1', '[::1]'].includes(parsed.hostname)
   if (parsed.protocol !== 'https:' && !(parsed.protocol === 'http:' && local)) {
     throw new Error(`herald-url '${trimmed}' is not HTTPS, so the API key would be sent unencrypted. ${NOTHING}`)
   }
