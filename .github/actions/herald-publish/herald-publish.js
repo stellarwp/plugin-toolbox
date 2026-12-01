@@ -24,6 +24,7 @@ const fs = require('node:fs')
 const path = require('node:path')
 const zlib = require('node:zlib')
 
+const { markdownLink } = require('../../lib/github.js')
 const { lines: nonEmptyLines } = require('../../lib/inputs.js')
 const { STELLARWP_VERSION_PATTERN } = require('../../lib/versions.js')
 
@@ -732,7 +733,7 @@ async function runHeraldPublish({ core, env, fetch = globalThis.fetch, cwd = pro
   // One item of the list the deploy's actions write to the job summary. Herald computes the hash
   // of a ZIP it stores, so there is none to show for one it already held.
   const lines = [
-    `- **Herald:** [${product} ${version}](${versionsUrl}) is ${status}, version ${created ? 'created' : 'updated'}.`,
+    `- **Herald:** ${markdownLink(`${product} ${version}`, versionsUrl)} is ${status}, version ${created ? 'created' : 'updated'}.`,
     `  - ZIP: ${uploaded.id}`,
     ...(uploaded.sha256 === '' ? [] : [`  - SHA-256: ${uploaded.sha256}`]),
   ]

@@ -281,6 +281,22 @@ describe('herald-publish', () => {
       assert.strictEqual(outputs()['versions-url'], `${BASE}/admin/products/gift%25aid/versions`)
     })
 
+    it('shows a slug with Markdown in it as it is written in the summary link', async (t) => {
+      const { core, summary } = await coreWithOutputs(t)
+      const product = 'gift_aid]'
+      const base = `${BASE}/api/v1/products/${encodeURIComponent(product)}/versions`
+      const { fetch } = heraldFetch([
+        FRESH[0],
+        { method: 'GET', path: `${base}/2.2.2`, status: 404, body: { error: "version '2.2.2' not found" } },
+        { method: 'POST', path: base, status: 201, body: CREATED },
+        { method: 'PATCH', path: `${base}/2.2.2`, body: { version: '2.2.2', status: 'published', zip_id: ZIP_ID } },
+      ])
+
+      await runHeraldPublish({ core, env: publishEnv({ INPUT_PRODUCT_SLUG: product }), fetch, cwd: checkoutWith(), now: NOW })
+
+      assert.match(summary(), /^- \*\*Herald:\*\* \[gift\\_aid\\\] 2\.2\.2\]\(https:\/\/herald\.test\/admin\/products\/gift_aid%5D\/versions\) is published/)
+    })
+
     it('refuses an empty address and one that is not a URL', () => {
       assert.throws(() => readUrl(''), /No herald-url was given: pass the address of the Herald instance to publish to/)
       assert.throws(() => readUrl('herald'), /is not a URL/)

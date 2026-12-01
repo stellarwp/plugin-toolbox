@@ -104,6 +104,25 @@ function repositoryUrl(env, { owner, repo }) {
 }
 
 /**
+ * A Markdown link that shows its text as it is written and opens the whole address.
+ *
+ * A branch name or a slug can hold characters Markdown reads as formatting or as the end of the
+ * link: a `]` in the text and a `)` in the address both close it early. The text gets a
+ * backslash before each of those characters, and the parentheses of the address are encoded.
+ *
+ * @param {string} text The text of the link.
+ * @param {string} href The address it opens.
+ *
+ * @returns {string} The link.
+ */
+function markdownLink(text, href) {
+  const shown = String(text).replace(/[\\`*_[\]<]/g, '\\$&')
+  const address = String(href).replace(/\(/g, '%28').replace(/\)/g, '%29')
+
+  return `[${shown}](${address})`
+}
+
+/**
  * A branch as a Markdown link to its page, for a job summary.
  *
  * @param {string} url    What `repositoryUrl` returned.
@@ -112,7 +131,7 @@ function repositoryUrl(env, { owner, repo }) {
  * @returns {string} The link, with the branch name as its text.
  */
 function branchLink(url, branch) {
-  return `[${branch}](${url}/tree/${branch.split('/').map(encodeURIComponent).join('/')})`
+  return markdownLink(branch, `${url}/tree/${branch.split('/').map(encodeURIComponent).join('/')}`)
 }
 
 /**
@@ -124,7 +143,7 @@ function branchLink(url, branch) {
  * @returns {string} The link, with the first seven characters of the SHA as its text.
  */
 function commitLink(url, sha) {
-  return `[${sha.slice(0, 7)}](${url}/commit/${sha})`
+  return markdownLink(sha.slice(0, 7), `${url}/commit/${sha}`)
 }
 
-module.exports = { readRepository, isNotFound, readTag, tagExists, repositoryUrl, branchLink, commitLink }
+module.exports = { readRepository, isNotFound, readTag, tagExists, repositoryUrl, markdownLink, branchLink, commitLink }
