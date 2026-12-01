@@ -413,7 +413,35 @@ describe('herald-publish', () => {
       assert.deepStrictEqual(requests[3].body, { zip_id: ZIP_ID, status: 'published' })
     })
 
-    it('goes on to the update when another run created the version first', async (t) => {
+    it('reads the version another run created first, and corrects it like one of its own', async (t) => {
+      const { core, outputs } = await coreWithOutputs(t)
+      const missing = { status: 404, body: { error: "version '2.2.2' not found" } }
+      const { fetch, requests } = heraldFetch([
+        FRESH[0],
+        { method: 'GET', path: API.version, responses: [missing, { body: { ...CREATED, release_date: null } }] },
+        { method: 'POST', path: API.versions, status: 400, body: { error: 'this version already exists for the product' } },
+        FRESH[3],
+      ])
+
+      await runHeraldPublish({ core, env: publishEnv(), fetch, cwd: checkoutWith(), now: NOW })
+
+      assert.deepStrictEqual(calls(requests), [
+        'GET /api/v1/products/gift-aid/versions/2.2.2',
+        'POST /api/v1/zips/upload',
+        'POST /api/v1/products/gift-aid/versions',
+        'GET /api/v1/products/gift-aid/versions/2.2.2',
+        'PATCH /api/v1/products/gift-aid/versions/2.2.2',
+      ])
+      assert.deepStrictEqual(requests[4].body, {
+        zip_id: ZIP_ID,
+        status: 'published',
+        changelog: '* Fix - One thing.\n* New - Another thing.',
+        release_date: '2026-11-30T00:00:00Z',
+      })
+      assert.strictEqual(outputs().created, 'false')
+    })
+
+    it('goes on to the update when the version another run created cannot be read', async (t) => {
       const { core, outputs } = await coreWithOutputs(t)
       const { fetch, requests } = heraldFetch([
         FRESH[0],
@@ -424,7 +452,7 @@ describe('herald-publish', () => {
 
       await runHeraldPublish({ core, env: publishEnv(), fetch, cwd: checkoutWith(), now: NOW })
 
-      assert.strictEqual(calls(requests).at(-1), 'PATCH /api/v1/products/gift-aid/versions/2.2.2')
+      assert.deepStrictEqual(requests.at(-1).body, { zip_id: ZIP_ID, status: 'published' })
       assert.strictEqual(outputs().created, 'false')
     })
   })

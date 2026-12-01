@@ -163,8 +163,8 @@ A run can be repeated after a late failure, for the same version:
   created.
 - **The build came out identical.** Herald refuses bytes it already stores and names the record in
   the refusal. The action takes that id and goes on.
-- **Another run created the version in between.** The create is refused as a duplicate, and the
-  action goes on to the update.
+- **Another run created the version in between.** The create is refused as a duplicate. The action
+  reads the version the other run created and goes on to the update.
 
 When a step fails, the error says what Herald holds at that point. That is nothing, the ZIP with no
 version changed, or a new version left as a draft. Only a refusal from Herald (an HTTP 4xx) shows

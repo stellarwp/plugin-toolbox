@@ -611,8 +611,8 @@ async function runHeraldPublish({ core, env, fetch = globalThis.fetch, cwd = pro
     core.warning(`The version inside ${zip.name} could not be read, so it was not compared with ${version}.`)
   }
 
-  // What Herald holds for the version: read above, or answered by the create below. Null when
-  // another run created it in between, and nothing is known about it.
+  // What Herald holds for the version: read above, answered by the create below, or read again
+  // after another run created it. Null only when that last read fails.
   let current = found.status === 200 ? found.data : null
   let created = false
   if (found.status === 404) {
@@ -631,6 +631,14 @@ async function runHeraldPublish({ core, env, fetch = globalThis.fetch, cwd = pro
 
     created = answer.status === 201
     current = created ? answer.data : null
+
+    // The other run may stop before its own update, so this one reads what was created and makes
+    // the same corrections to the changelog and the release date. The update decides the outcome
+    // either way, so a read that fails here does not stop the run.
+    if (raced) {
+      const again = await send({ fetch, url: versionUrl, apiKey })
+      current = again.status === 200 ? again.data : null
+    }
   }
 
   // The changelog field takes entries only. Without a file, the header Herald wrote above the
