@@ -392,6 +392,20 @@ describe('herald-publish', () => {
       assert.strictEqual(readZipVersion(zip64), null)
     })
 
+    it('reads the version as WordPress does, without a comment that closes on the same line', () => {
+      const closed = zipOf({ 'my-plugin/my-plugin.php': '<?php\n/*\n * Plugin Name: Mine\n * Version: 2.2.2*/\n' })
+      const tag = zipOf({ 'my-plugin/my-plugin.php': '<?php // Loader\n// Plugin Name: Mine\n// Version: 2.2.2 ?>\n' })
+
+      assert.deepStrictEqual(readZipVersion(closed), { file: 'my-plugin/my-plugin.php', version: '2.2.2' })
+      assert.deepStrictEqual(readZipVersion(tag), { file: 'my-plugin/my-plugin.php', version: '2.2.2' })
+    })
+
+    it('reads everything after Version as the version, as WordPress does', () => {
+      const beta = zipOf({ 'my-plugin/my-plugin.php': '<?php\n// Plugin Name: Mine\n// Version: 2.2.2 beta\n' })
+
+      assert.deepStrictEqual(readZipVersion(beta), { file: 'my-plugin/my-plugin.php', version: '2.2.2 beta' })
+    })
+
     it('reads the version of a theme from its style.css', () => {
       const theme = zipOf({ 'my-theme/functions.php': '<?php\n', 'my-theme/style.css': '/*\nTheme Name: Mine\nVersion: 1.4.0\n*/\n' })
 
@@ -635,6 +649,18 @@ describe('herald-publish', () => {
         /is version 2\.20\.5 \(give-recurring\/give-recurring\.php\), not 2\.2\.2.*no version of gift-aid was changed/s
       )
       assert.deepStrictEqual(calls(requests), ['GET /api/v1/products/gift-aid/versions/2.2.2', 'POST /api/v1/zips/upload'])
+    })
+
+    it('takes the version Herald read without a comment that closes on the same line', async (t) => {
+      const { core, outputs } = await coreWithOutputs(t)
+      // Herald gives the rest of the header line as it is, the closing of the comment included.
+      const closed = { ...ZIP_RECORD, meta: { ...ZIP_RECORD.meta, version: '2.2.2*/' } }
+      const { fetch } = heraldFetch([{ method: 'POST', path: API.upload, status: 201, body: closed }, ...FRESH.slice(1)])
+      const cwd = checkoutWith({ 'give-gift-aid.zip': 'PK\u0003\u0004 not a zip the action can read' })
+
+      await runHeraldPublish({ core, env: publishEnv(), fetch, cwd, now: NOW })
+
+      assert.strictEqual(outputs().status, 'published')
     })
 
     it('warns when neither the action nor Herald could read the version of the ZIP', async (t) => {

@@ -337,6 +337,18 @@ function zipFileStart(zip, entry) {
 }
 
 /**
+ * Cleans the value of a header line the way WordPress does: the end of a comment or a closing PHP
+ * tag on the same line is not part of it, so `2.2.2 ?>` reads as `2.2.2`.
+ *
+ * @param {string} value What follows the header's name on its line.
+ *
+ * @returns {string} The value, without that closing and without surrounding whitespace.
+ */
+function headerValue(value) {
+  return value.replace(/\s*(?:\*\/|\?>).*/, '').trim()
+}
+
+/**
  * Reads the version in the header of the plugin or the theme inside a zip, as WordPress finds it:
  * a `.php` right inside the top folder with a `Plugin Name` header, or the `style.css` there with
  * a `Theme Name` header.
@@ -369,9 +381,10 @@ function readZipVersion(zip) {
       continue
     }
 
-    const version = /^[ \t/*#@]*Version:[ \t]*(\S+)/im.exec(start)
+    const version = /^[ \t/*#@]*Version:(.*)$/im.exec(start)
+    const value = version ? headerValue(version[1]) : ''
 
-    return version ? { file: entry.name, version: version[1] } : null
+    return value === '' ? null : { file: entry.name, version: value }
   }
 
   return null
@@ -611,16 +624,17 @@ async function runHeraldPublish({ core, env, fetch = globalThis.fetch, cwd = pro
   )
 
   // Herald reads the plugin header too, of a ZIP it stores for the first time. It is the check
-  // left when the read above found no version.
-  const zipVersion = uploaded.meta?.version
-  if (typeof zipVersion === 'string' && zipVersion.trim() !== '' && zipVersion.trim() !== version) {
+  // left when the read above found no version. Herald gives the rest of the header line as it
+  // is, so the value is cleaned the same way as the action's own read.
+  const zipVersion = typeof uploaded.meta?.version === 'string' ? headerValue(uploaded.meta.version) : ''
+  if (zipVersion !== '' && zipVersion !== version) {
     throw new Error(
-      `${zip.name} is version ${zipVersion.trim()} (${uploaded.meta.main_file ?? 'main file unknown'}), ` +
+      `${zip.name} is version ${zipVersion} (${uploaded.meta.main_file ?? 'main file unknown'}), ` +
         `not ${version}, so it was not published. ${stored}`
     )
   }
 
-  if (inside === null && (typeof zipVersion !== 'string' || zipVersion.trim() === '')) {
+  if (inside === null && zipVersion === '') {
     core.warning(`The version inside ${zip.name} could not be read, so it was not compared with ${version}.`)
   }
 
