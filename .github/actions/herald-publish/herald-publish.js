@@ -368,28 +368,27 @@ function readZipVersion(zip) {
 }
 
 /**
- * Takes the version headers out of a changelog Herald filled from the ZIP's readme.txt.
+ * Takes the version headers out of a changelog Herald filled from the ZIP.
  *
  * Herald writes the entry it found as `= 4.17.0 | 2026-11-25 =` followed by the entries. The
  * changelog field takes entries only, so the header line goes and the entries stay as they are.
+ * A header is a line that starts and ends with `=`, the lines Herald's own changelog check does
+ * not count as entries.
  *
  * @param {*} changelog The changelog of the version, as Herald answered it.
  *
- * @returns {string|null} The changelog without header lines, or null when there is nothing to
- *                        change: no changelog, no header in it, or nothing but headers.
+ * @returns {string|null} The changelog without header lines, empty when it held nothing else. Null
+ *                        when there is nothing to change: no changelog, or no header in it.
  */
 function entriesOnly(changelog) {
   if (typeof changelog !== 'string' || changelog.trim() === '') {
     return null
   }
 
-  const kept = changelog
-    .split(/\r?\n/)
-    .filter((line) => !/^=.*=$/.test(line.trim()))
-    .join('\n')
-    .trim()
+  const lines = changelog.split(/\r?\n/)
+  const kept = lines.filter((line) => !/^=.*=$/.test(line.trim()))
 
-  return kept === '' || kept === changelog.trim() ? null : kept
+  return kept.length === lines.length ? null : kept.join('\n').trim()
 }
 
 /**
@@ -642,7 +641,7 @@ async function runHeraldPublish({ core, env, fetch = globalThis.fetch, cwd = pro
   }
 
   // The changelog field takes entries only. Without a file, the header Herald wrote above the
-  // entries it read from the ZIP goes; a changelog that holds entries only is left alone.
+  // entries it read from the ZIP goes; a changelog with no header is left alone.
   const entries = changelog ?? entriesOnly(current?.changelog)
   if (changelog === null && entries !== null) {
     core.info('Took the version header out of the changelog Herald read from the ZIP.')

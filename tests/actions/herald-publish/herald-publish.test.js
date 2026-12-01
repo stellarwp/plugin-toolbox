@@ -295,11 +295,15 @@ describe('herald-publish', () => {
       assert.strictEqual(entriesOnly('= 2.2.2 =\n\n* Fix - One thing.'), '* Fix - One thing.')
     })
 
-    it('has nothing to change in a changelog with no header, with headers only, or with no text', () => {
+    it('has nothing to change in a changelog with no header or with no text', () => {
       assert.strictEqual(entriesOnly('* Fix - One thing.'), null)
-      assert.strictEqual(entriesOnly('= 2.2.2 | 2026-11-25 ='), null)
+      assert.strictEqual(entriesOnly('* Fix - One thing.\r\n* New - Another thing.\r\n'), null)
       assert.strictEqual(entriesOnly(''), null)
       assert.strictEqual(entriesOnly(undefined), null)
+    })
+
+    it('leaves a changelog with nothing but the header empty', () => {
+      assert.strictEqual(entriesOnly('= 2.2.2 | 2026-11-25 ='), '')
     })
 
     it('reads the version in the plugin header of a zip, compressed or stored', () => {
@@ -411,6 +415,15 @@ describe('herald-publish', () => {
       await runHeraldPublish({ core, env: publishEnv(), fetch, cwd: checkoutWith(), now: NOW })
 
       assert.deepStrictEqual(requests[3].body, { zip_id: ZIP_ID, status: 'published' })
+    })
+
+    it('empties a changelog that holds nothing but the header', async (t) => {
+      const { core } = await coreWithOutputs(t)
+      const { fetch, requests } = heraldFetch(freshWith({ changelog: '= 2.2.2 | 2026-11-25 =' }))
+
+      await runHeraldPublish({ core, env: publishEnv(), fetch, cwd: checkoutWith(), now: NOW })
+
+      assert.deepStrictEqual(requests[3].body, { zip_id: ZIP_ID, status: 'published', changelog: '' })
     })
 
     it('reads the version another run created first, and corrects it like one of its own', async (t) => {

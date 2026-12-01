@@ -106,10 +106,11 @@ ZIP. The action sends neither when it creates the version, and then makes two co
 
 - **The changelog.** Herald writes the entry with a header line above it, such as
   `= 4.17.0 | 2026-11-25 =`. The changelog field takes entries only, and a header in it can break the
-  page the changelog appears on. The action takes the header line out and keeps the entries.
+  page the changelog appears on. The action takes the header line out and keeps the entries. An
+  entry with nothing under its header leaves the changelog empty.
 - **The release date.** A version Herald found no date for gets today's date in UTC.
 
-A version that already has entries only, or already has a date, is left as it is.
+A changelog with no header line, and a version that already has a date, are left as they are.
 
 To send another changelog, pass `changelog-file`: a file with the entries of this version, one per
 line, with no version and no date. The action refuses a file with a line that is not an entry.
