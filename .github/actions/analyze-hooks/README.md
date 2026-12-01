@@ -57,10 +57,11 @@ Each is a `patch` entry of type `tweak`, and a kind with nothing to list writes 
   every call is, and gone when it has none. A hook is added when it is live now and was not at the
   tag, deprecated when it is deprecated now and was not, and removed when it is gone now and was
   live or deprecated. A hook that moved, or that still has another call elsewhere, is not listed.
-  A call after a docblock that says `This filter is documented in` or `This action is documented
-  in`, with no `;`, `{` or `}` between them, re-uses a hook documented in another file, often in
-  WordPress itself. It does not make a hook added or updated, and while it is there the hook is not
-  listed as removed.
+  The first call after a docblock that says `This filter is documented in` or `This action is
+  documented in`, with no `;`, `{` or `}` between them, re-uses a hook documented in another file,
+  often in WordPress itself. It does not make a hook added or updated, and while it is there the
+  hook is not listed as removed. A later call under the same docblock, such as the next item of an
+  array, is a call of its own.
 - **Updated hooks** are hooks in the same state in both trees whose docblocks have a `@since` line
   now that they did not have at the tag: a change to a hook's signature is recorded as one more
   line, such as `@since TBD Added the $type parameter.` The lines of every call's docblock are read

@@ -256,6 +256,38 @@ describe('analyze-hooks', () => {
     }
   })
 
+  it('reads a re-use docblock for the first call after it only', async (t) => {
+    const reuse = (kind) => `/** This ${kind} is documented in src/Tribe/Main.php */`
+    const array = (second) =>
+      ['$args = [', `\t${reuse('filter')}`, "\t'a' => apply_filters( 'tec_kept', 1 ),", `\t'b' => apply_filters( '${second}', 2 ),`, '];']
+    write('src/Tribe/Reuses.php', ['<?php', ...array('tec_last_call'), ''].join('\n'))
+    commit('a hook whose only call follows a re-use')
+    git('tag', '6.18.3')
+    write(
+      'src/Tribe/Reuses.php',
+      [
+        '<?php',
+        ...array('tec_new_in_array'),
+        reuse('filter'),
+        "$c = max( apply_filters( 'tec_kept', 1 ), apply_filters( 'tec_new_in_arguments', 2 ) );",
+        '',
+      ].join('\n')
+    )
+    // `?>` ends the first call's statement, not a `;`.
+    write(
+      'src/Tribe/template.php',
+      `<?php\n${reuse('action')}\ndo_action( 'tec_added_action' ) ?>\n<div>\n<?php do_action( 'tec_new_in_template' ) ?>\n</div>\n`
+    )
+    commit('new hooks after re-uses')
+    await run(t, { INPUT_VIEWS_PATHS: '' })
+
+    assert.deepStrictEqual(entries(), {
+      'analyze-hooks-added-actions.yaml': entry('Added actions: `tec_new_in_template`'),
+      'analyze-hooks-added-filters.yaml': entry('Added filters: `tec_new_in_arguments`, `tec_new_in_array`'),
+      'analyze-hooks-removed-filters.yaml': entry('Removed filters: `tec_last_call`'),
+    })
+  })
+
   it('does not read a line that names a hook under another label as its entry', async (t) => {
     const docblock = (...since) => `/**\n * A hook.\n *\n${since.map((line) => ` * @since ${line}\n`).join('')} */\n`
     write('src/Tribe/Updated.php', `<?php\n${docblock('5.0.0')}$x = apply_filters( 'tec_x', $x );\n`)
