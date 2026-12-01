@@ -120,7 +120,7 @@ function readUrl(url) {
  *
  * @param {string} slug The input value.
  *
- * @throws {Error} When it is empty or holds whitespace or a URL delimiter.
+ * @throws {Error} When it is empty, holds whitespace or a URL delimiter, or is `.` or `..`.
  *
  * @returns {string} The slug, without surrounding whitespace.
  */
@@ -133,6 +133,12 @@ function readProductSlug(slug) {
 
   if (/[\s/\\?#]/.test(trimmed)) {
     throw new Error(`product-slug '${trimmed}' is not a Herald slug: it holds a space or one of / \\ ? #. ${NOTHING}`)
+  }
+
+  // A URL reads these two as the folder itself and the one above it, so the request would go to
+  // another path than the product's.
+  if (trimmed === '.' || trimmed === '..') {
+    throw new Error(`product-slug '${trimmed}' is not a Herald slug: . and .. change the path of the request. ${NOTHING}`)
   }
 
   return trimmed

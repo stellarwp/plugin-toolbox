@@ -291,6 +291,12 @@ describe('herald-publish', () => {
       assert.throws(() => readProductSlug('gift aid'), /product-slug 'gift aid' is not a Herald slug/)
     })
 
+    it('refuses a product slug that would change the path of the request', () => {
+      assert.throws(() => readProductSlug('..'), /product-slug '\.\.' is not a Herald slug: \. and \.\. change the path of the request\. Nothing was published to Herald/)
+      assert.throws(() => readProductSlug('.'), /product-slug '\.' is not a Herald slug: \. and \.\. change the path of the request/)
+      assert.strictEqual(readProductSlug('gift.aid'), 'gift.aid')
+    })
+
     it('gets every input of the manifest under the name the script reads', () => {
       const directory = path.join(__dirname, '../../../.github/actions/herald-publish')
       const manifest = fs.readFileSync(path.join(directory, 'action.yml'), 'utf8')
