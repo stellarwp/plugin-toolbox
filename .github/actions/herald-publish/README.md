@@ -198,11 +198,15 @@ A run can be repeated after a late failure, for the same version:
   update still runs, with a warning that the changelog header and the release date were not
   corrected.
 
-When a step fails, the error says what Herald holds at that point. That is nothing, the ZIP with no
-version changed, or a new version left as a draft.
+When a call to Herald fails, the error says what Herald holds at that point. That is nothing, the ZIP
+with no version changed, or a new version left as a draft.
 
 Only a refusal from Herald (an HTTP 4xx) shows that a write was not applied. When Herald did not
 answer a write, or answered with a server error, the error says that what Herald holds is not known.
+
+The log line `<product> <version> is <status> in Herald with the ZIP <id>` means Herald confirmed
+the update. A failure after that line, such as the job summary not being written, does not undo it:
+the version is in Herald as the line says.
 
 Skip the step for a version whose GitHub release already exists, as the example at the top does with
 release-merge's
