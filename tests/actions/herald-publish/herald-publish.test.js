@@ -91,12 +91,16 @@ function publishEnv(overrides = {}) {
  * Builds a zip in memory, as `zip` writes it: a local header and the data per file, then the
  * central directory and its end record.
  *
- * @param {object}  files   File contents by path inside the zip.
- * @param {boolean} deflate Whether the files are compressed (method 8) or stored (method 0).
+ * @param {object}  files               File contents by path inside the zip.
+ * @param {object}  options
+ * @param {boolean} options.deflate     Whether the files are compressed (method 8) or stored (method 0).
+ * @param {boolean} options.descriptors Whether the sizes come after the data, as a tool that writes
+ *                                      to a stream leaves them: the local header holds zeros.
+ * @param {string}  options.comment     The archive comment, written after the end record.
  *
  * @returns {Buffer} The zip.
  */
-function zipOf(files, deflate = true) {
+function zipOf(files, { deflate = true, descriptors = false, comment = '' } = {}) {
   const locals = []
   const directory = []
   let offset = 0
@@ -108,14 +112,24 @@ function zipOf(files, deflate = true) {
 
     const local = Buffer.alloc(30)
     local.writeUInt32LE(0x04034b50, 0)
+    local.writeUInt16LE(descriptors ? 8 : 0, 6)
     local.writeUInt16LE(deflate ? 8 : 0, 8)
-    local.writeUInt32LE(data.length, 18)
-    local.writeUInt32LE(raw.length, 22)
+    local.writeUInt32LE(descriptors ? 0 : data.length, 18)
+    local.writeUInt32LE(descriptors ? 0 : raw.length, 22)
     local.writeUInt16LE(file.length, 26)
     locals.push(local, file, data)
 
+    const descriptor = Buffer.alloc(descriptors ? 16 : 0)
+    if (descriptors) {
+      descriptor.writeUInt32LE(0x08074b50, 0)
+      descriptor.writeUInt32LE(data.length, 8)
+      descriptor.writeUInt32LE(raw.length, 12)
+      locals.push(descriptor)
+    }
+
     const entry = Buffer.alloc(46)
     entry.writeUInt32LE(0x02014b50, 0)
+    entry.writeUInt16LE(descriptors ? 8 : 0, 8)
     entry.writeUInt16LE(deflate ? 8 : 0, 10)
     entry.writeUInt32LE(data.length, 20)
     entry.writeUInt32LE(raw.length, 24)
@@ -123,33 +137,48 @@ function zipOf(files, deflate = true) {
     entry.writeUInt32LE(offset, 42)
     directory.push(entry, file)
 
-    offset += 30 + file.length + data.length
+    offset += 30 + file.length + data.length + descriptor.length
   }
 
   const central = Buffer.concat(directory)
+  const note = Buffer.from(comment)
   const end = Buffer.alloc(22)
   end.writeUInt32LE(0x06054b50, 0)
   end.writeUInt16LE(Object.keys(files).length, 8)
   end.writeUInt16LE(Object.keys(files).length, 10)
   end.writeUInt32LE(central.length, 12)
   end.writeUInt32LE(offset, 16)
+  end.writeUInt16LE(note.length, 20)
 
-  return Buffer.concat([...locals, central, end])
+  return Buffer.concat([...locals, central, end, note])
 }
 
 /**
- * The zip of the plugin at a version: a readme, an include, and the main file with its header.
+ * The files of the plugin at a version: a readme, a `.php` beside the main file and one in a
+ * folder, neither of them the plugin's, and the main file with its header.
+ *
+ * @param {string} version The version in the plugin header.
+ *
+ * @returns {object} File contents by path inside the zip.
+ */
+function pluginFiles(version = '2.2.2') {
+  return {
+    'give-gift-aid/readme.txt': `=== Gift Aid ===\nStable tag: ${version}\n`,
+    'give-gift-aid/includes/version.php': "<?php\n/**\n * Version: 0.0.1\n */\n",
+    'give-gift-aid/uninstall.php': "<?php\n/**\n * Version: 0.0.2\n */\n",
+    'give-gift-aid/give-gift-aid.php': `<?php\n/**\n * Plugin Name: Give - Gift Aid\n * Version:     ${version}\n */\n`,
+  }
+}
+
+/**
+ * The zip of the plugin at a version.
  *
  * @param {string} version The version in the plugin header.
  *
  * @returns {Buffer} The zip.
  */
 function pluginZip(version = '2.2.2') {
-  return zipOf({
-    'give-gift-aid/readme.txt': `=== Gift Aid ===\nStable tag: ${version}\n`,
-    'give-gift-aid/includes/version.php': "<?php\n/**\n * Version: 0.0.1\n */\n",
-    'give-gift-aid/give-gift-aid.php': `<?php\n/**\n * Plugin Name: Give - Gift Aid\n * Version:     ${version}\n */\n`,
-  })
+  return zipOf(pluginFiles(version))
 }
 
 /**
@@ -310,8 +339,29 @@ describe('herald-publish', () => {
     it('reads the version in the plugin header of a zip, compressed or stored', () => {
       assert.deepStrictEqual(readZipVersion(pluginZip('2.2.2')), { file: 'give-gift-aid/give-gift-aid.php', version: '2.2.2' })
 
-      const stored = zipOf({ 'my-plugin/my-plugin.php': '<?php\n// Plugin Name: Mine\n// Version: 4.17.0.1\n' }, false)
+      const stored = zipOf({ 'my-plugin/my-plugin.php': '<?php\n// Plugin Name: Mine\n// Version: 4.17.0.1\n' }, { deflate: false })
       assert.deepStrictEqual(readZipVersion(stored), { file: 'my-plugin/my-plugin.php', version: '4.17.0.1' })
+    })
+
+    it('reads the version of a zip with an archive comment, as git archive writes it', () => {
+      const commented = zipOf(pluginFiles('2.2.2'), { comment: '3870a4f0d1c2b3a4958677665544332211009988' })
+
+      assert.deepStrictEqual(readZipVersion(commented), { file: 'give-gift-aid/give-gift-aid.php', version: '2.2.2' })
+    })
+
+    it('reads the version of a zip whose sizes come after the data, as a streamed zip has them', () => {
+      const streamed = zipOf(pluginFiles('2.2.2'), { descriptors: true })
+
+      assert.deepStrictEqual(readZipVersion(streamed), { file: 'give-gift-aid/give-gift-aid.php', version: '2.2.2' })
+    })
+
+    it('reads no version from a zip64 archive', () => {
+      const zip64 = pluginZip('2.2.2')
+      // What `zip -fz` writes: the offset of the directory is in another record, and this marker
+      // takes its place in the end record.
+      zip64.writeUInt32LE(0xffffffff, zip64.length - 22 + 16)
+
+      assert.strictEqual(readZipVersion(zip64), null)
     })
 
     it('reads the version of a theme from its style.css', () => {
@@ -372,12 +422,14 @@ describe('herald-publish', () => {
       })
       assert.ok(sent.every((options) => options.headers.authorization === 'Bearer herald-ci-key'))
       assert.ok(sent.every((options) => options.redirect === 'error'))
+      assert.ok(sent.every((options) => options.signal instanceof AbortSignal))
       assert.deepStrictEqual(outputs(), { 'zip-id': ZIP_ID, sha256: SHA256, status: 'published', created: 'true', 'versions-url': VERSIONS_URL })
       assert.match(summary(), /`gift-aid` 2\.2\.2 is published, created with the ZIP.*: https:\/\/herald\.test\/admin\/products\/gift-aid\/versions/)
       assert.match(logged(), /gift-aid 2\.2\.2 is published in Herald with the ZIP 11111111.*: https:\/\/herald\.test\/admin\/products\/gift-aid\/versions/)
       assert.match(logged(), /Uploaded give-gift-aid\.zip as 11111111/)
       assert.match(logged(), /Took the version header out of the changelog/)
       assert.match(logged(), /Publishing gift-aid 2\.2\.2 to https:\/\/herald\.test/)
+      assert.match(logged(), /::add-mask::herald-ci-key/)
     })
 
     it('sends the changelog file instead of what Herald read from the ZIP', async (t) => {
