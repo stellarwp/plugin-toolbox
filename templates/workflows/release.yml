@@ -96,6 +96,10 @@ jobs:
       # condition runs the step only where that secret exists. It also skips the rerun of a version
       # already published, which would replace a ZIP customers are downloading. It needs the
       # HERALD_CONFIGURED line of the job's `env` above.
+      #
+      # `already-published` is about the GitHub release only. When this step passed and a later
+      # one failed, the rerun runs it again: the same ZIP when the build comes out identical,
+      # another ZIP for the version when it does not.
       # - uses: stellarwp/plugin-toolbox/.github/actions/herald-publish@v1
       #   if: env.HERALD_CONFIGURED == 'true' && steps.merge.outputs.already-published == 'no'
       #   with:

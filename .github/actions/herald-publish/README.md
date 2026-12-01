@@ -216,6 +216,10 @@ release-merge's
 builds the ZIP again, and without the condition it would replace a ZIP customers are already
 downloading.
 
+`already-published` is about the GitHub release only. When the Herald step passed and a later step
+failed, the rerun runs the Herald step again. A build that comes out identical reuses the ZIP. Any
+other build replaces the ZIP of the version, which is published in Herald by then.
+
 ## The key, and who can publish
 
 The key is a Herald API key of scope `ci`. That scope
