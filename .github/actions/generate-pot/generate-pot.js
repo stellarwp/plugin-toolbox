@@ -222,9 +222,9 @@ function rebaseExclude(line, base, anchored) {
 /**
  * The tracked files and directories git marks `export-ignore`, which `git archive` and pup's zip
  * leave out like the `.distignore` lines. git reads its own `.gitattributes` files, so a later line
- * that unsets the attribute wins as it does in git. A directory whose tracked files are all marked
- * is given once, in place of its files. A path with a `,`, which `--exclude` would split, is skipped
- * with a warning, and its strings are scanned.
+ * that unsets the attribute wins as it does in git. Each file gives the shallowest path git marks: a
+ * marked directory once, in place of its files, and never a directory git does not mark. A path
+ * with a `,`, which `--exclude` would split, is skipped with a warning, and its strings are scanned.
  *
  * @param {object} core The @actions/core toolkit, for the warning.
  * @param {object} exec The @actions/exec toolkit.
@@ -239,7 +239,8 @@ async function readExportIgnores(core, exec, cwd) {
   const files = (await runOrFail(exec, 'git', ['ls-files', '-z'], options, 'git ls-files')).split('\0').filter(Boolean)
 
   // Every directory is asked too: git archive leaves out a directory marked as a whole, such as
-  // `/tests export-ignore`, although that line marks none of the files in it.
+  // `/tests export-ignore`, although that line marks none of the files in it. It is asked with a
+  // trailing `/`: a line that ends in one, such as `/tests/ export-ignore`, matches nothing else.
   const dirs = new Set()
   for (const file of files) {
     for (let dir = path.posix.dirname(file); dir !== '.'; dir = path.posix.dirname(dir)) {
@@ -247,7 +248,7 @@ async function readExportIgnores(core, exec, cwd) {
     }
   }
 
-  const asked = [...dirs, ...files]
+  const asked = [...[...dirs].map((dir) => `${dir}/`), ...files]
   if (asked.length === 0) {
     return []
   }
@@ -265,20 +266,15 @@ async function readExportIgnores(core, exec, cwd) {
   const marked = new Set()
   for (let i = 0; i + 2 < fields.length; i += 3) {
     if (fields[i + 2] === 'set') {
-      marked.add(fields[i])
+      marked.add(fields[i].replace(/\/$/, ''))
     }
   }
 
   const prefixes = (file) => file.split('/').map((part, i, parts) => parts.slice(0, i + 1).join('/'))
-  const ignored = files.filter((file) => prefixes(file).some((prefix) => marked.has(prefix)))
-  const ignoredSet = new Set(ignored)
+  const paths = new Set(files.map((file) => prefixes(file).find((prefix) => marked.has(prefix))))
+  paths.delete(undefined)
 
-  // The directories that hold a tracked file that stays in the zip.
-  const kept = new Set(files.filter((file) => !ignoredSet.has(file)).flatMap((file) => prefixes(file).slice(0, -1)))
-
-  const paths = [...new Set(ignored.map((file) => prefixes(file).find((prefix) => !kept.has(prefix))))]
-
-  return paths.filter((exclude) => {
+  return [...paths].filter((exclude) => {
     if (exclude.includes(',')) {
       core.warning(`${exclude} is marked export-ignore, but --exclude cannot hold a comma, so its strings are scanned.`)
       return false

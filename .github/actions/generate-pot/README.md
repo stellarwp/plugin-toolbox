@@ -9,6 +9,8 @@ Generates a plugin's POT file with `wp i18n make-pot`, and says whether its stri
 
 # PHP has to be on the runner: wp-cli runs on it.
 - uses: shivammathur/setup-php@v2
+  env:
+    use_builds_cache: ${{ startsWith(runner.name, 'blacksmith-') && 'true' || '' }}
   with:
     php-version: '8.2'
     coverage: none
@@ -23,10 +25,12 @@ Generates a plugin's POT file with `wp i18n make-pot`, and says whether its stri
 Build the assets first when the plugin ships compiled JavaScript with strings in it. The action
 writes the POT and commits nothing.
 
-On a runner that reports itself as self-hosted, setup-php installs PHP with apt
-from the Launchpad PPA, and the step fails with only `Could not setup PHP` when Launchpad is down.
-Set `use_builds_cache: true` in the setup-php step's `env` to download the prebuilt PHP that
-GitHub-hosted runners get instead.
+Blacksmith reports itself as self-hosted, so setup-php would install PHP with apt from the
+Launchpad PPA, and the step fails with only `Could not setup PHP` when Launchpad is down.
+`use_builds_cache: true` downloads the prebuilt PHP that GitHub-hosted runners get instead. The
+expression leaves it empty on any other runner: on another self-hosted runner `true` makes setup-php
+take its GitHub-hosted path and fail on the first error, and an explicit `false` makes it use the PPA
+even on a GitHub-hosted runner.
 
 ## Where the POT goes
 
@@ -68,10 +72,12 @@ Four lists are joined into `--exclude`, each entry once:
 - The tracked files and directories git marks `export-ignore`, which the zip leaves out too. The
   action asks git with `git ls-files` and `git check-attr`, so every `.gitattributes` git reads
   counts, and a later line that unsets the attribute wins, as in git: `*.php export-ignore`
-  followed by `plugin.php -export-ignore` keeps `plugin.php`. A directory marked as a whole, such
-  as `/tests export-ignore`, is given as the directory, and so is a directory whose tracked files
-  are all marked. A path with a `,`, which would split the `--exclude` value, is skipped with a
-  warning, and its strings are scanned.
+  followed by `plugin.php -export-ignore` keeps `plugin.php`. Each file gives the shallowest path
+  git marks: a directory marked as a whole, such as `/tests export-ignore` or
+  `/tests/ export-ignore`, is given as the directory, and a file marked by itself, such as
+  `lib/a.map` under `*.map export-ignore`, as the file. A directory git does not mark is never
+  given, whatever its tracked files are. A path with a `,`, which would split the `--exclude`
+  value, is skipped with a warning, and its strings are scanned.
 - The path of each git submodule, read from `.gitmodules` with `git config`. A submodule has its
   own text domain and its own POT, and its strings do not belong in this one.
 - The lines of the `exclude` input, passed as given.

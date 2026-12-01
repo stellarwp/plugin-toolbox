@@ -266,16 +266,29 @@ describe('generate-pot', () => {
       assert.strictEqual(php.args.at(-1), '--exclude=mixed/drop.php,tests')
     })
 
-    it('collapses the files to their directory when git marks every tracked file under it', async (t) => {
-      write('.gitattributes', '*.md export-ignore\ndocs/** export-ignore\n')
-      for (const name of ['README.md', 'docs/a.php', 'docs/deep/b.php', 'src/notes.md', 'src/a.php']) {
-        write(name, '<?php')
+    it('excludes a directory a .gitattributes line names with a trailing /', async (t) => {
+      write('.gitattributes', '/assets/js/src/ export-ignore\n/docs/ export-ignore\n')
+      for (const name of ['assets/js/src/a.js', 'assets/js/keep.js', 'docs/a.md', 'docs/deep/b.md']) {
+        write(name, 'x')
       }
       commit()
 
       const { php } = await run(t, { generated: pot() })
 
-      assert.strictEqual(php.args.at(-1), '--exclude=README.md,docs,src/notes.md')
+      assert.strictEqual(php.args.at(-1), '--exclude=assets/js/src,docs')
+    })
+
+    it('excludes the shallowest path git marks, never a directory no line names', async (t) => {
+      write('.gitattributes', '*.map export-ignore\nassets/js/src/** export-ignore\n')
+      write('.gitignore', 'assets/js/build/\n')
+      for (const name of ['assets/js/src/a.js', 'assets/js/src/deep/b.js', 'assets/js/build/built.js', 'lib/x.map', 'includes/lib/y.php']) {
+        write(name, 'x')
+      }
+      commit()
+
+      const { php } = await run(t, { generated: pot() })
+
+      assert.strictEqual(php.args.at(-1), '--exclude=assets/js/src/a.js,assets/js/src/deep,lib/x.map')
     })
 
     it('keeps a file a later .gitattributes line takes out of export-ignore', async (t) => {
