@@ -38,6 +38,12 @@ version passed in is written as it is.
 before the tested one, major and minor only, counted through the releases
 `https://api.wordpress.org/core/stable-check/1.0/` lists: `6.8` and `6.8.1` both give `6.6`, `7.0`
 gives `6.8`, and `2.0` gives `1.2`, as `1.5` came between them. Only `auto` sends this request.
+
+A tested version above every listed release counts as the next one when WordPress has a beta or RC
+of it out: the `development` offer `https://api.wordpress.org/core/version-check/1.7/?channel=beta`
+returns. With `7.2-RC4` out and `7.1` the latest release, `7.2` gives `7.0`, the same as once `7.2`
+ships. Only such a version sends this request.
+
 `auto` never lowers a minimum: a file at `6.9` stays at `6.9` when `auto` gives `6.8`, and the run
 reports it. A version given exactly is set as it is, so passing `6.7` is how a plugin lowers its
 minimum on purpose.
@@ -90,9 +96,12 @@ Every check runs before any file is written, so a refused run changes nothing.
   version above `tested-up-to`.
 - `min-version: auto` when the release list cannot be looked up: the request fails, the answer is
   not JSON, or it is not an object listing releases as keys.
-- `min-version: auto` with a tested version whose major and minor is not a release the list holds,
-  such as a version not released yet, or that has fewer than two releases before it, such as
-  `1.2`. Pass `min-version` as a version in these cases.
+- `min-version: auto` with a tested version above every listed release when the beta or RC cannot
+  be looked up: the request fails or the answer is not JSON.
+- `min-version: auto` with a tested version whose major and minor is neither a release the list
+  holds nor the beta or RC that is out, such as a version with no beta yet or a mistyped `6.15`,
+  or that has fewer than two releases before it, such as `1.2`. Pass `min-version` as a version
+  in these cases.
 - `working-directory` that is not a directory.
 - With `min-version` set, a `.puprc` that is missing, is not JSON, has no `paths.versions`, or does
   not list exactly one root-level PHP file that exists.
@@ -124,7 +133,8 @@ build.
 Inputs reach the script through `process.env`, never by being interpolated into it, so a version is
 data and cannot become part of the program. The script runs no command: it reads and writes files,
 with an empty `tested-up-to` it sends one request to `api.wordpress.org/core/version-check`, and
-with `min-version: auto` one to `api.wordpress.org/core/stable-check`.
+with `min-version: auto` one to `api.wordpress.org/core/stable-check`, plus one to the version
+check's beta channel when the tested version is above every listed release.
 
 `tests/actions/update-wp-version/update-wp-version.test.js` covers the rules above against real
 temporary directories. Run `npm install` once, then `node --test`.

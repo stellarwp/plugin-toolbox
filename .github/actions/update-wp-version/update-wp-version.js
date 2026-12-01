@@ -41,6 +41,12 @@ const STABLE_CHECK_URL = 'https://api.wordpress.org/core/stable-check/1.0/'
 /** A release key of stable-check, whose first two parts are its major and minor version. */
 const RELEASE_PATTERN = /^((?:0|[1-9]\d*)\.(?:0|[1-9]\d*))(\.\d+)*$/
 
+/** The version check for the beta channel, whose `development` offer is the beta or RC that is out, e.g. `7.2-RC4`. */
+const BETA_CHECK_URL = `${VERSION_CHECK_URL}?channel=beta`
+
+/** A beta or RC of a release, whose first part is the major and minor version it leads to. */
+const PRE_RELEASE_PATTERN = /^((?:0|[1-9]\d*)\.(?:0|[1-9]\d*))-(?:beta|RC)\d+$/i
+
 /** How long a request to api.wordpress.org may take, in milliseconds, before the step fails. */
 const LOOKUP_TIMEOUT = 10000
 
@@ -166,26 +172,66 @@ async function wordPressReleases(fetchImpl) {
 }
 
 /**
+ * Looks up the major and minor version WordPress has a beta or RC out for: the `development` offer
+ * of the version check's beta channel, so `7.2-RC4` gives `7.2`.
+ *
+ * @param {Function} fetchImpl What `fetch` to use; a test passes a stand-in.
+ *
+ * @throws {Error} When the request fails.
+ *
+ * @returns {Promise<string|null>} The major and minor version, or null when no beta or RC is out.
+ */
+async function wordPressPreRelease(fetchImpl) {
+  let body
+  try {
+    const response = await fetchImpl(BETA_CHECK_URL, { signal: AbortSignal.timeout(LOOKUP_TIMEOUT) })
+    if (!response.ok) {
+      throw new Error(`HTTP ${response.status}`)
+    }
+    body = await response.json()
+  } catch (error) {
+    throw new Error(
+      `Looking up the WordPress beta or RC failed (${error.message}). Pass min-version as a version and run this step again. ${WHAT}`
+    )
+  }
+
+  const offers = Array.isArray(body?.offers) ? body.offers : []
+  const version = offers.find((offer) => offer?.response === 'development')?.version
+
+  return (typeof version === 'string' && version.match(PRE_RELEASE_PATTERN)?.[1]) || null
+}
+
+/**
  * The minimum version for a tested one: the WordPress release two before it, major and minor only.
  *
  * The releases come from WordPress.org, so the count follows the versions WordPress shipped: two
- * before 7.0 is 6.8, and two before 2.0 is 1.2, as 1.5 came between them.
+ * before 7.0 is 6.8, and two before 2.0 is 1.2, as 1.5 came between them. A tested version above
+ * every release counts as the next one when WordPress has a beta or RC of it out, so its minimum
+ * is the same before the release as after it.
  *
  * @param {string}   tested    The tested version.
- * @param {Function} fetchImpl What `fetch` to use for the release list.
+ * @param {Function} fetchImpl What `fetch` to use for the release list and the beta or RC.
  *
- * @throws {Error} When the release list cannot be looked up, does not hold the tested major and
- *                 minor version, or holds fewer than two releases before it.
+ * @throws {Error} When a lookup fails, the tested major and minor version is neither a listed
+ *                 release nor the beta or RC that is out, or fewer than two releases come before it.
  *
  * @returns {Promise<string>} The minimum, e.g. 6.6 for 6.8.1.
  */
 async function minimumFor(tested, fetchImpl) {
   const releases = await wordPressReleases(fetchImpl)
+
+  if (
+    compareVersions(majorMinor(tested), releases.at(-1)) > 0 &&
+    (await wordPressPreRelease(fetchImpl)) === majorMinor(tested)
+  ) {
+    releases.push(majorMinor(tested))
+  }
+
   const index = releases.indexOf(majorMinor(tested))
 
   if (index === -1) {
     throw new Error(
-      `${majorMinor(tested)} is not a WordPress release ${STABLE_CHECK_URL} lists, so min-version auto has no minimum for it. Pass min-version as a version. ${WHAT}`
+      `${majorMinor(tested)} is not a WordPress release ${STABLE_CHECK_URL} lists, and WordPress has no beta or RC of it out, so min-version auto has no minimum for it. Pass min-version as a version. ${WHAT}`
     )
   }
 

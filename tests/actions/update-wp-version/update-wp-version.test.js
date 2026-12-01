@@ -78,13 +78,34 @@ const RELEASES = Object.fromEntries(
   ].map((version) => [version, 'insecure'])
 )
 
+/** The version check for the beta channel, whose `development` offer is the beta or RC that is out. */
+const BETA_CHECK_URL = 'https://api.wordpress.org/core/version-check/1.7/?channel=beta'
+
+/** The releases while 7.2 is still a beta or RC: the list without it. */
+const { 7.2: unreleased, ...BEFORE_7_2 } = RELEASES
+
 /**
- * A fetch answering stable-check with the given body and status, and refusing any other URL.
+ * The beta channel's answer, offers ordered as the real one orders them.
  *
- * @param {object|string} body   The answer, JSON-encoded unless it is a string.
- * @param {number}        status The HTTP status.
+ * @param {string|null} version The beta or RC that is out, e.g. `7.2-RC4`, or null when none is.
  */
-const stableCheck = (body = RELEASES, status = 200) => async (url) => {
+const betaCheck = (version = null) => ({
+  offers: [...(version ? [{ response: 'development', version }] : []), { response: 'upgrade', version: '7.1.5' }],
+})
+
+/**
+ * A fetch answering stable-check with the given body and status, the beta channel with the given
+ * answer, and refusing any other URL.
+ *
+ * @param {object|string} body       The stable-check answer, JSON-encoded unless it is a string.
+ * @param {number}        status     The HTTP status of stable-check.
+ * @param {object|string} beta       The beta channel's answer, JSON-encoded unless it is a string.
+ * @param {number}        betaStatus The HTTP status of the beta channel.
+ */
+const stableCheck = (body = RELEASES, status = 200, beta = betaCheck(), betaStatus = 200) => async (url) => {
+  if (url === BETA_CHECK_URL) {
+    return new Response(typeof beta === 'string' ? beta : JSON.stringify(beta), { status: betaStatus })
+  }
   if (url !== STABLE_CHECK_URL) {
     throw new Error(`No lookup of ${url} was expected.`)
   }
@@ -404,6 +425,49 @@ describe('update-wp-version', () => {
     for (const tested of ['7.3', '0.1', '1.1']) {
       await refuses(t, tested, 'auto', new RegExp(`${tested.replace('.', '\\.')} is not a WordPress release`))
     }
+  })
+
+  it('counts a tested version WordPress has a beta or RC out for as the next release', async (t) => {
+    for (const preRelease of ['7.2-RC4', '7.2-beta1']) {
+      write('readme.txt', README)
+      write('test-plugin.php', PLUGIN)
+      const { outputs } = await run(t, '7.2', 'auto', {}, stableCheck(BEFORE_7_2, 200, betaCheck(preRelease)))
+
+      assert.strictEqual(outputs['min-version'], '7.0', preRelease)
+      assert.match(read('readme.txt'), /^Tested up to: 7\.2$/m)
+      assert.match(read('readme.txt'), /^Requires at least: 7\.0$/m)
+    }
+  })
+
+  it('refuses auto for a version above every release unless a beta or RC of it is out', async (t) => {
+    const notReleased = (tested) => new RegExp(`${tested.replace('.', '\\.')} is not a WordPress release .* no beta or RC of it out`)
+
+    // No pre-release out, a nightly build, a release with no suffix, and an answer of another shape.
+    for (const beta of [betaCheck(), betaCheck('7.2-alpha-65836'), betaCheck('7.2'), {}, { offers: 'none' }]) {
+      await refuses(t, '7.2', 'auto', notReleased('7.2'), stableCheck(BEFORE_7_2, 200, beta))
+    }
+
+    // The pre-release that is out is of another version.
+    await refuses(t, '7.3', 'auto', notReleased('7.3'), stableCheck(BEFORE_7_2, 200, betaCheck('7.2-RC4')))
+
+    const failed = /Looking up the WordPress beta or RC failed/
+    await refuses(t, '7.2', 'auto', failed, stableCheck(BEFORE_7_2, 200, {}, 500))
+    await refuses(t, '7.2', 'auto', failed, stableCheck(BEFORE_7_2, 200, '<html>'))
+  })
+
+  it('looks up the beta channel only for a version above every release', async (t) => {
+    const calls = []
+    const recording = async (url) => {
+      calls.push(url)
+      return stableCheck(BEFORE_7_2, 200, betaCheck('7.2-RC4'))(url)
+    }
+
+    await run(t, '7.1', 'auto', {}, recording)
+    await refuses(t, '6.15', 'auto', /6\.15 is not a WordPress release/, recording)
+    assert.deepStrictEqual(calls, [STABLE_CHECK_URL, STABLE_CHECK_URL])
+
+    await run(t, '7.2', 'auto', {}, recording)
+    assert.deepStrictEqual(calls.slice(2), [STABLE_CHECK_URL, BETA_CHECK_URL])
   })
 
   it('looks up the releases only for auto', async (t) => {
