@@ -3,7 +3,7 @@
 const { describe, it } = require('node:test')
 const assert = require('node:assert')
 
-const { repositoryUrl, markdownLink, branchLink, commitLink } = require('../../.github/lib/github.js')
+const { repositoryUrl, markdownLink, codeSpan, branchLink, commitLink } = require('../../.github/lib/github.js')
 
 describe('github', () => {
   describe('links for a job summary', () => {
@@ -44,6 +44,17 @@ describe('github', () => {
     it('shows an entity and a strikethrough in the text as they are written', () => {
       assert.strictEqual(branchLink('https://github.com/o/r', 'fix/&copy;'), '[fix/\\&copy;](https://github.com/o/r/tree/fix/%26copy%3B)')
       assert.strictEqual(markdownLink('a~~b~~', 'https://example.com/v'), '[a\\~\\~b\\~\\~](https://example.com/v)')
+    })
+
+    it('writes a code span that shows the backticks of its text', () => {
+      assert.strictEqual(codeSpan('plugin.zip'), '`plugin.zip`')
+      assert.strictEqual(codeSpan('plugin-**debug**.zip'), '`plugin-**debug**.zip`')
+      assert.strictEqual(codeSpan('plugin-`debug`.zip'), '``plugin-`debug`.zip``')
+      assert.strictEqual(codeSpan('a``b.zip'), '```a``b.zip```')
+      // A backtick at either end would join the delimiter: a space on each side keeps it apart,
+      // and Markdown drops the pair.
+      assert.strictEqual(codeSpan('`a`.zip'), '`` `a`.zip ``')
+      assert.strictEqual(codeSpan('a`'), '`` a` ``')
     })
 
     it('links a commit by its first seven characters', () => {

@@ -21,7 +21,7 @@ const fs = require('node:fs')
 const path = require('node:path')
 
 const { STELLARWP_VERSION_PATTERN, compareVersions, validateVersion: validateReleaseVersion } = require('../../lib/versions.js')
-const { readRepository, isNotFound, readTag, tagExists, repositoryUrl, commitLink } = require('../../lib/github.js')
+const { readRepository, isNotFound, readTag, tagExists, repositoryUrl, codeSpan, commitLink } = require('../../lib/github.js')
 
 /** Closes every error message: nothing of this action's was done. */
 const NOTHING = 'Nothing was published.'
@@ -488,7 +488,7 @@ async function runPublish({ github, core, env, cwd = process.cwd() }) {
   core.setOutput('release-url', release.html_url)
   core.setOutput('sha', sha)
   // A file name is a code span: it is not a link, and one with Markdown in it shows as it is.
-  const attached = files.length === 0 ? '' : `, with ${files.map((asset) => `\`${asset.name}\``).join(', ')}`
+  const attached = files.length === 0 ? '' : `, with ${files.map((asset) => codeSpan(asset.name)).join(', ')}`
   await core.summary
     .addRaw(`- **GitHub release:** [${version}](${release.html_url}) published at ${commitLink(url, sha)}${attached}.`, true)
     .write()

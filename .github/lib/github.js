@@ -126,6 +126,26 @@ function markdownLink(text, href) {
 }
 
 /**
+ * A Markdown code span that shows its text as it is written, backticks included.
+ *
+ * A code span ends at the first run of backticks as long as the one that opened it, so the
+ * delimiter is one backtick longer than the longest run in the text. A text that starts or ends
+ * with a backtick gets a space on each side, which Markdown drops.
+ *
+ * @param {string} text The text to show, a file name for instance.
+ *
+ * @returns {string} The code span.
+ */
+function codeSpan(text) {
+  const shown = String(text)
+  const longest = Math.max(0, ...(shown.match(/`+/g) ?? []).map((run) => run.length))
+  const delimiter = '`'.repeat(longest + 1)
+  const space = shown.startsWith('`') || shown.endsWith('`') ? ' ' : ''
+
+  return `${delimiter}${space}${shown}${space}${delimiter}`
+}
+
+/**
  * A branch as a Markdown link to its page, for a job summary.
  *
  * @param {string} url    What `repositoryUrl` returned.
@@ -149,4 +169,4 @@ function commitLink(url, sha) {
   return markdownLink(sha.slice(0, 7), `${url}/commit/${sha}`)
 }
 
-module.exports = { readRepository, isNotFound, readTag, tagExists, repositoryUrl, markdownLink, branchLink, commitLink }
+module.exports = { readRepository, isNotFound, readTag, tagExists, repositoryUrl, markdownLink, codeSpan, branchLink, commitLink }

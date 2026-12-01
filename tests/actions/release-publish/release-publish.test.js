@@ -368,6 +368,21 @@ describe('release-publish', () => {
       assert.match(summary(), /published at \[0123456\]\(.*\), with `plugin\.zip`, `plugin\.pot`\.$/m)
     })
 
+    it('shows a file name with a backtick in it whole in the summary', async (t) => {
+      const cwd = checkoutWith({ 'build/plugin-`debug`.zip': 'zip' })
+      const { github } = await octokitFor([
+        ...FRESH,
+        { method: 'POST', path: API.releases, status: 201, body: { id: 77, html_url: RELEASE_URL, upload_url: 'https://uploads.github.com/repos/stellarwp/plugin/releases/77/assets{?name,label}' } },
+        { method: 'POST', path: API.assets, status: 201, body: { id: 1 } },
+        { method: 'PATCH', path: API.release, body: { id: 77, html_url: RELEASE_URL } },
+      ])
+      const { core, summary } = await coreWithOutputs(t)
+
+      await runPublish({ github, core, env: publishEnv({ INPUT_FILES: 'build/plugin-`debug`.zip\n' }), cwd })
+
+      assert.match(summary(), /, with ``plugin-`debug`\.zip``\.$/m)
+    })
+
     it('deletes the draft when an upload fails, leaving no release and no tag', async (t) => {
       const cwd = checkoutWith({ 'build/plugin.zip': 'zip' })
       const { github, requests } = await octokitFor([
