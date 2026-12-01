@@ -871,6 +871,27 @@ describe('herald-publish', () => {
       )
     })
 
+    it('gives the reason Herald refused the create with when it is not that the version exists', async (t) => {
+      const { core } = await coreWithOutputs(t)
+      const { fetch, requests } = heraldFetch([
+        FRESH[0],
+        FRESH[1],
+        { method: 'POST', path: API.versions, status: 400, body: { error: 'zip not found' } },
+        FRESH[3],
+      ])
+
+      await assert.rejects(
+        runHeraldPublish({ core, env: publishEnv(), fetch, cwd: checkoutWith(), now: NOW }),
+        /Creating gift-aid 2\.2\.2 in Herald failed \(HTTP 400: zip not found\)\. The ZIP is in Herald as 11111111/
+      )
+      // Not taken for a version another run created: the version is not read again, nor updated.
+      assert.deepStrictEqual(calls(requests), [
+        'GET /api/v1/products/gift-aid/versions/2.2.2',
+        'POST /api/v1/zips/upload',
+        'POST /api/v1/products/gift-aid/versions',
+      ])
+    })
+
     it('does not say what the version holds when the update gets a server error', async (t) => {
       const { core, outputs } = await coreWithOutputs(t)
       const { fetch } = heraldFetch([
