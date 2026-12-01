@@ -2,6 +2,7 @@
 
 const { describe, it } = require('node:test')
 const assert = require('node:assert')
+const crypto = require('node:crypto')
 const fs = require('node:fs')
 const os = require('node:os')
 const path = require('node:path')
@@ -627,8 +628,9 @@ describe('herald-publish', () => {
         { method: 'GET', path: API.version, body: CREATED },
         FRESH[3],
       ])
+      const cwd = checkoutWith()
 
-      await runHeraldPublish({ core, env: publishEnv(), fetch, cwd: checkoutWith(), now: NOW })
+      await runHeraldPublish({ core, env: publishEnv(), fetch, cwd, now: NOW })
 
       // The draft a failed run left behind still has the header Herald wrote: it goes now.
       assert.deepStrictEqual(requests[2].body, {
@@ -636,10 +638,12 @@ describe('herald-publish', () => {
         status: 'published',
         changelog: '* Fix - One thing.\n* New - Another thing.',
       })
-      assert.deepStrictEqual(outputs(), { 'zip-id': ZIP_ID, sha256: '', status: 'published', created: 'false', 'versions-url': VERSIONS_URL })
-      assert.match(logged(), /already holds give-gift-aid\.zip as 11111111.*reusing it/)
-      // Herald computes the hash of a ZIP it stores, and this one it already held.
-      assert.doesNotMatch(summary(), /SHA-256/)
+      // Herald answers with the id of the record and no hash. It found the record by the SHA-256
+      // of the bytes, so the action shows the hash of the file it sent.
+      const sha256 = crypto.createHash('sha256').update(fs.readFileSync(path.join(cwd, 'give-gift-aid.zip'))).digest('hex')
+      assert.deepStrictEqual(outputs(), { 'zip-id': ZIP_ID, sha256, status: 'published', created: 'false', 'versions-url': VERSIONS_URL })
+      assert.ok(logged().includes(`Herald already holds give-gift-aid.zip as ${ZIP_ID} (sha256 ${sha256}): reusing it.`))
+      assert.ok(summary().includes(`  - ZIP: ${ZIP_ID}\n  - SHA-256: ${sha256}\n`))
     })
   })
 

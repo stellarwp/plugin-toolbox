@@ -55,7 +55,7 @@ outputs:
     description: 'The id of the ZIP record in Herald.'
     value: ${{ steps.publish.outputs.zip-id }}
   sha256:
-    description: 'The SHA-256 Herald computed for the ZIP. Empty when Herald already held the same bytes.'
+    description: 'The SHA-256 of the ZIP. Herald computes it for a ZIP it stores. For a ZIP Herald already held, it is the hash of the file.'
     value: ${{ steps.publish.outputs.sha256 }}
   status:
     description: 'The status the version was left in.'

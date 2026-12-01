@@ -20,6 +20,7 @@
  * upload ZIPs and create, read and update versions.
  */
 
+const crypto = require('node:crypto')
 const fs = require('node:fs')
 const path = require('node:path')
 const zlib = require('node:zlib')
@@ -537,7 +538,7 @@ function unconfirmed(answer) {
  *                 nothing; any other failure may have left the ZIP in Herald, and the error says so.
  *
  * @returns {Promise<{id: string, sha256: string, meta: object|null, reused: boolean}>} The ZIP
- *          record. `sha256` is empty and `meta` null for a reused record.
+ *          record. For a reused record, `sha256` is the hash of the file and `meta` is null.
  */
 async function uploadZip({ fetch, base, apiKey, zip }) {
   const form = new FormData()
@@ -558,7 +559,12 @@ async function uploadZip({ fetch, base, apiKey, zip }) {
 
   const duplicate = answer.status === 400 ? DUPLICATE_ZIP.exec(answer.reason) : null
   if (duplicate) {
-    return { id: duplicate[1], sha256: '', meta: null, reused: true }
+    // The refusal names the record and gives no hash. Herald found the record by the SHA-256 of
+    // the bytes it was sent, so the hash of the file is the hash of the record. They differ only
+    // for a ZIP with macOS files (`__MACOSX/`, `.DS_Store`), which Herald removes before hashing.
+    const sha256 = crypto.createHash('sha256').update(zip.data).digest('hex')
+
+    return { id: duplicate[1], sha256, meta: null, reused: true }
   }
 
   const left = unconfirmed(answer) ? 'Herald may have stored the ZIP anyway. No version was changed.' : NOTHING
@@ -620,7 +626,7 @@ async function runHeraldPublish({ core, env, fetch = globalThis.fetch, cwd = pro
   const stored = `The ZIP is in Herald as ${uploaded.id}, and no version of ${product} was changed.`
   core.info(
     uploaded.reused
-      ? `Herald already holds ${zip.name} as ${uploaded.id}: reusing it.`
+      ? `Herald already holds ${zip.name} as ${uploaded.id} (sha256 ${uploaded.sha256}): reusing it.`
       : `Uploaded ${zip.name} as ${uploaded.id} (sha256 ${uploaded.sha256}).`
   )
 
@@ -730,8 +736,7 @@ async function runHeraldPublish({ core, env, fetch = globalThis.fetch, cwd = pro
   core.setOutput('status', status)
   core.setOutput('created', created ? 'true' : 'false')
   core.setOutput('versions-url', versionsUrl)
-  // One item of the list the deploy's actions write to the job summary. Herald computes the hash
-  // of a ZIP it stores, so there is none to show for one it already held.
+  // One item of the list the deploy's actions write to the job summary.
   const lines = [
     `- **Herald:** ${markdownLink(`${product} ${version}`, versionsUrl)} is ${status}, version ${created ? 'created' : 'updated'}.`,
     `  - ZIP: ${uploaded.id}`,

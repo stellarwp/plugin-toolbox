@@ -179,7 +179,7 @@ own version instead of the entries.
 | Output | What it is |
 |---|---|
 | `zip-id` | The id of the ZIP record in Herald. |
-| `sha256` | The SHA-256 Herald computed for the ZIP. Empty when Herald already held the same bytes. |
+| `sha256` | The SHA-256 of the ZIP. Herald computes it for a ZIP it stores. For a ZIP Herald already held, the action computes it from the file. |
 | `status` | The status the version was left in. |
 | `created` | `true` when the version was created, `false` when it existed and was updated. |
 | `versions-url` | The page of the Herald dashboard that lists the product's versions, newest first. |
@@ -194,7 +194,10 @@ A run can be repeated after a late failure, for the same version:
   To change the changelog of a version that exists, pass `changelog-file`.
 - **The build came out identical.** Herald
   [refuses bytes it already stores](https://github.com/stellarwp/herald/blob/e324034b3f18acc4c2ea806ac7d5ee2fdd6f0870/crates/herald-server/src/routes/zip_upload.rs#L73-L79)
-  and names the record in the refusal. The action takes that id and goes on.
+  and names the record in the refusal. The action takes that id and goes on. The refusal has no
+  hash, so the action shows the SHA-256 of the file. Herald found the record by that hash, so it is
+  the same one, unless the ZIP has macOS files (`__MACOSX/`, `.DS_Store`): Herald removes those
+  before it computes the hash.
 - **Another run created the version in between.** The create is refused as a duplicate. The action
   reads the version the other run created and goes on to the update. When that read fails, the
   update still runs, with a warning that the changelog header and the release date were not
