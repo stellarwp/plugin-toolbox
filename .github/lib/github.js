@@ -89,4 +89,42 @@ async function tagExists(options) {
   return (await readTag(options)) !== null
 }
 
-module.exports = { readRepository, isNotFound, readTag, tagExists }
+/**
+ * The address of the repository on GitHub, for the links of a job summary.
+ *
+ * @param {object} env                The environment. `GITHUB_SERVER_URL` is where GitHub answers.
+ * @param {{owner: string, repo: string}} repository What `readRepository` returned.
+ *
+ * @returns {string} The address, without a trailing slash.
+ */
+function repositoryUrl(env, { owner, repo }) {
+  const server = String(env.GITHUB_SERVER_URL || 'https://github.com').replace(/\/+$/, '')
+
+  return `${server}/${owner}/${repo}`
+}
+
+/**
+ * A branch as a Markdown link to its page, for a job summary.
+ *
+ * @param {string} url    What `repositoryUrl` returned.
+ * @param {string} branch The branch name. Its slashes stay slashes in the address.
+ *
+ * @returns {string} The link, with the branch name as its text.
+ */
+function branchLink(url, branch) {
+  return `[${branch}](${url}/tree/${branch.split('/').map(encodeURIComponent).join('/')})`
+}
+
+/**
+ * A commit as a Markdown link to its page, for a job summary.
+ *
+ * @param {string} url What `repositoryUrl` returned.
+ * @param {string} sha The full commit SHA.
+ *
+ * @returns {string} The link, with the first seven characters of the SHA as its text.
+ */
+function commitLink(url, sha) {
+  return `[${sha.slice(0, 7)}](${url}/commit/${sha})`
+}
+
+module.exports = { readRepository, isNotFound, readTag, tagExists, repositoryUrl, branchLink, commitLink }

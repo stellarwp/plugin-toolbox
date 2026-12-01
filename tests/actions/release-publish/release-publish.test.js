@@ -238,7 +238,7 @@ describe('release-publish', () => {
         make_latest: 'true',
       })
       assert.deepStrictEqual(outputs(), { published: 'true', 'release-url': RELEASE_URL, sha: SHA })
-      assert.match(summary(), /Published release 4\.17\.0 at `0123456`/)
+      assert.match(summary(), /^- \*\*GitHub release:\*\* \[4\.17\.0\]\(https:\/\/github\.com\/stellarwp\/plugin\/releases\/tag\/4\.17\.0\) published at \[0123456\]\(https:\/\/github\.com\/stellarwp\/plugin\/commit\/0123456789abcdef0123456789abcdef01234567\)\.$/m)
     })
 
     it('leaves the start of the notes to GitHub when no published release is below the version', async (t) => {
@@ -364,7 +364,7 @@ describe('release-publish', () => {
       assert.deepStrictEqual(requests[9].body, { draft: false, name: '4.17.0', make_latest: 'true' })
       assert.deepStrictEqual(outputs(), { published: 'true', 'release-url': RELEASE_URL, sha: SHA })
       assert.match(logged(), /Attached plugin\.zip.*Attached plugin\.pot/s)
-      assert.match(summary(), /with `plugin\.zip`, `plugin\.pot`/)
+      assert.match(summary(), /published at \[0123456\]\(.*\), with plugin\.zip, plugin\.pot\.$/m)
     })
 
     it('deletes the draft when an upload fails, leaving no release and no tag', async (t) => {
@@ -439,7 +439,7 @@ describe('release-publish', () => {
 
       assert.strictEqual(requested(requests).at(-1), `GET ${API.tag}`)
       assert.deepStrictEqual(outputs(), {})
-      assert.match(summary(), /published at `abcabca`, not at `0123456`/)
+      assert.match(summary(), /^- \*\*GitHub release:\*\* \[4\.17\.0\]\(.*\) was published at \[abcabca\]\(https:\/\/github\.com\/stellarwp\/plugin\/commit\/abcabcabcabcabcabcabcabcabcabcabcabcabca\), not at \[0123456\]\(.*\)\.$/m)
     })
 
     it('deletes the draft when publishing it fails, as when a tag ruleset refuses the tag', async (t) => {

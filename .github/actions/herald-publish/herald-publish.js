@@ -729,13 +729,14 @@ async function runHeraldPublish({ core, env, fetch = globalThis.fetch, cwd = pro
   core.setOutput('status', status)
   core.setOutput('created', created ? 'true' : 'false')
   core.setOutput('versions-url', versionsUrl)
-  await core.summary
-    .addRaw(
-      `Herald: \`${product}\` ${version} is ${status}, ${created ? 'created' : 'updated'} with the ZIP \`${uploaded.id}\`` +
-        `${uploaded.sha256 === '' ? '' : ` (sha256 \`${uploaded.sha256}\`)`}: ${versionsUrl}`,
-      true
-    )
-    .write()
+  // One item of the list the deploy's actions write to the job summary. Herald computes the hash
+  // of a ZIP it stores, so there is none to show for one it already held.
+  const lines = [
+    `- **Herald:** [${product} ${version}](${versionsUrl}) is ${status}, version ${created ? 'created' : 'updated'}.`,
+    `  - ZIP: ${uploaded.id}`,
+    ...(uploaded.sha256 === '' ? [] : [`  - SHA-256: ${uploaded.sha256}`]),
+  ]
+  await core.summary.addRaw(lines.join('\n'), true).write()
 }
 
 module.exports = {

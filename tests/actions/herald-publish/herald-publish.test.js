@@ -475,7 +475,12 @@ describe('herald-publish', () => {
       assert.ok(sent.every((options) => options.redirect === 'error'))
       assert.ok(sent.every((options) => options.signal instanceof AbortSignal))
       assert.deepStrictEqual(outputs(), { 'zip-id': ZIP_ID, sha256: SHA256, status: 'published', created: 'true', 'versions-url': VERSIONS_URL })
-      assert.match(summary(), /`gift-aid` 2\.2\.2 is published, created with the ZIP.*: https:\/\/herald\.test\/admin\/products\/gift-aid\/versions/)
+      assert.strictEqual(
+        summary(),
+        '- **Herald:** [gift-aid 2.2.2](https://herald.test/admin/products/gift-aid/versions) is published, version created.\n' +
+          `  - ZIP: ${ZIP_ID}\n` +
+          `  - SHA-256: ${SHA256}\n`
+      )
       assert.match(logged(), /gift-aid 2\.2\.2 is published in Herald with the ZIP 11111111.*: https:\/\/herald\.test\/admin\/products\/gift-aid\/versions/)
       assert.match(logged(), /Uploaded give-gift-aid\.zip as 11111111/)
       assert.match(logged(), /Took the version header out of the changelog/)
@@ -596,11 +601,11 @@ describe('herald-publish', () => {
       ])
       assert.deepStrictEqual(requests[2].body, { zip_id: ZIP_ID, status: 'published' })
       assert.strictEqual(outputs().created, 'false')
-      assert.match(summary(), /is published, updated with the ZIP/)
+      assert.match(summary(), /\) is published, version updated\.\n {2}- ZIP: 11111111/)
     })
 
     it('reuses a ZIP Herald already holds', async (t) => {
-      const { core, outputs, logged } = await coreWithOutputs(t)
+      const { core, outputs, logged, summary } = await coreWithOutputs(t)
       const { fetch, requests } = heraldFetch([
         { method: 'POST', path: API.upload, status: 400, body: { error: `a ZIP with this content already exists (id: ${ZIP_ID})` } },
         { method: 'GET', path: API.version, body: CREATED },
@@ -617,6 +622,8 @@ describe('herald-publish', () => {
       })
       assert.deepStrictEqual(outputs(), { 'zip-id': ZIP_ID, sha256: '', status: 'published', created: 'false', 'versions-url': VERSIONS_URL })
       assert.match(logged(), /already holds give-gift-aid\.zip as 11111111.*reusing it/)
+      // Herald computes the hash of a ZIP it stores, and this one it already held.
+      assert.doesNotMatch(summary(), /SHA-256/)
     })
   })
 
