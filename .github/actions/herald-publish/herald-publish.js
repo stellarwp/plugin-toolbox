@@ -560,6 +560,151 @@ async function uploadZip({ fetch, base, apiKey, zip }) {
 }
 
 /**
+ * Closes the error of a run that left the ZIP in Herald and changed no version.
+ *
+ * @param {string} id      The id of the ZIP record.
+ * @param {string} product The product's slug.
+ *
+ * @returns {string} The sentence.
+ */
+function stored(id, product) {
+  return `The ZIP is in Herald as ${id}, and no version of ${product} was changed.`
+}
+
+/**
+ * Creates the version, pointing at the ZIP. Herald creates it as a draft.
+ *
+ * Two runs for one version can both find it missing. The create of the second is refused, and
+ * that run reads the version the first one created.
+ *
+ * @param {object}   options
+ * @param {object}   options.core       The @actions/core toolkit, for the warning.
+ * @param {Function} options.fetch      The fetch to use.
+ * @param {string}   options.apiKey     The Herald key.
+ * @param {string}   options.versions   The address of the product's versions.
+ * @param {string}   options.versionUrl The address of this version.
+ * @param {string}   options.product    The product's slug.
+ * @param {string}   options.version    The version.
+ * @param {object}   options.uploaded   What `uploadZip` returned.
+ *
+ * @throws {Error} When Herald does not create the version, for any reason but that it exists.
+ *
+ * @returns {Promise<{current: object|null, created: boolean}>} What Herald holds for the version,
+ *          and whether this run created it. `current` is null when another run created the version
+ *          and reading it failed.
+ */
+async function createVersion({ core, fetch, apiKey, versions, versionUrl, product, version, uploaded }) {
+  // Only the version and the ZIP: Herald fills the changelog and the release date from the entry
+  // of this version in the ZIP's changelog.txt or readme.txt, and a date sent here would replace
+  // that one.
+  const answer = await send({ fetch, url: versions, method: 'POST', apiKey, json: { version, zip_id: uploaded.id } })
+
+  if (answer.status === 201) {
+    return { current: answer.data, created: true }
+  }
+
+  // Two runs for one version: the other created it between the read and this call.
+  const raced = answer.status === 400 && /already exists/i.test(answer.reason)
+  if (!raced) {
+    const left = unconfirmed(answer)
+      ? `Herald may have created the version anyway: run it again, and a version found there is updated. The ZIP is in Herald as ${uploaded.id}.`
+      : stored(uploaded.id, product)
+    throw new Error(`Creating ${product} ${version} in Herald failed (${failure(answer)}). ${left}`)
+  }
+
+  // The other run may stop before its own update, so this one reads what was created and makes
+  // the same corrections to the changelog and the release date. The update decides the outcome
+  // either way, so a read that fails here does not stop the run: it warns that the corrections
+  // were not made.
+  const again = await send({ fetch, url: versionUrl, apiKey })
+  if (again.status === 200) {
+    return { current: again.data, created: false }
+  }
+
+  core.warning(
+    `Another run created ${product} ${version}, and reading it failed (${failure(again)}). ` +
+      'Its changelog header and release date were not corrected: check them in Herald.'
+  )
+
+  return { current: null, created: false }
+}
+
+/**
+ * The changelog and the release date to send with the update, when either needs a change.
+ *
+ * The changelog field takes entries only. Without a file, the header Herald wrote above the
+ * entries it read from the ZIP goes; a changelog with no header is left alone. A version with no
+ * release date gets today's, in UTC.
+ *
+ * @param {object}      options
+ * @param {object}      options.core      The @actions/core toolkit, for the log.
+ * @param {string|null} options.changelog What `readChangelogFile` returned.
+ * @param {object|null} options.current   What Herald holds for the version, or null when unknown.
+ * @param {Date}        options.now       The current time.
+ *
+ * @returns {{changelog?: string, release_date?: string}} The fields to change. Empty when neither
+ *          needs a change.
+ */
+function corrections({ core, changelog, current, now }) {
+  const entries = changelog ?? entriesOnly(current?.changelog)
+  if (changelog === null && entries !== null) {
+    core.info('Took the version header out of the changelog Herald read from the ZIP.')
+  }
+  const undated = current !== null && !current?.release_date
+
+  return {
+    ...(entries === null ? {} : { changelog: entries }),
+    ...(undated ? { release_date: `${now.toISOString().slice(0, 10)}T00:00:00Z` } : {}),
+  }
+}
+
+/**
+ * Updates the version in one call and checks what Herald answers.
+ *
+ * One call for the ZIP, the status and the rest: Herald writes them together, so a refused update
+ * never leaves the version published with the old ZIP.
+ *
+ * @param {object}   options
+ * @param {Function} options.fetch      The fetch to use.
+ * @param {string}   options.apiKey     The Herald key.
+ * @param {string}   options.versionUrl The address of this version.
+ * @param {string}   options.product    The product's slug.
+ * @param {string}   options.version    The version.
+ * @param {object}   options.fields     What to send: the ZIP, the status and the corrections.
+ * @param {object}   options.uploaded   What `uploadZip` returned.
+ * @param {boolean}  options.created    Whether this run created the version.
+ *
+ * @throws {Error} When Herald does not apply the update, or its answer shows another status or
+ *                 another ZIP. The message says what Herald holds.
+ *
+ * @returns {Promise<void>} Resolves once Herald's answer shows the status and the ZIP sent.
+ */
+async function updateVersion({ fetch, apiKey, versionUrl, product, version, fields, uploaded, created }) {
+  const { status } = fields
+  const answer = await send({ fetch, url: versionUrl, method: 'PATCH', apiKey, json: fields })
+
+  if (answer.status !== 200) {
+    // A ZIP Herald already held may have a version pointing at it, this one included.
+    let left = `The version is as it was. The ZIP ${uploaded.id} is in Herald${uploaded.reused ? '' : ', with no version pointing at it'}.`
+    if (unconfirmed(answer)) {
+      left = `Herald did not confirm the update, so the version may or may not be ${status} with the ZIP ${uploaded.id}. Run it again: the version is updated, not created twice.`
+    } else if (created) {
+      left = `The version was created as a draft with the ZIP ${uploaded.id} and is still that draft: the update was not applied.`
+    }
+
+    throw new Error(`Updating ${product} ${version} in Herald failed (${failure(answer)}). ${left}`)
+  }
+
+  // A 200 is not the proof: the answer has to show the status and the ZIP that were asked for.
+  if (answer.data?.status !== status || answer.data?.zip_id !== uploaded.id) {
+    throw new Error(
+      `Herald answered the update of ${product} ${version} with status '${answer.data?.status}' and the ZIP ` +
+        `${answer.data?.zip_id}, not '${status}' and ${uploaded.id}. Check the version in Herald before running it again.`
+    )
+  }
+}
+
+/**
  * Publishes the ZIP as a version of the product.
  *
  * @param {object}   options
@@ -610,7 +755,6 @@ async function runHeraldPublish({ core, env, fetch = globalThis.fetch, cwd = pro
   }
 
   const uploaded = await uploadZip({ fetch, base, apiKey, zip })
-  const stored = `The ZIP is in Herald as ${uploaded.id}, and no version of ${product} was changed.`
   core.info(
     uploaded.reused
       ? `Herald already holds ${zip.name} as ${uploaded.id} (sha256 ${uploaded.sha256}): reusing it.`
@@ -624,7 +768,7 @@ async function runHeraldPublish({ core, env, fetch = globalThis.fetch, cwd = pro
   if (zipVersion !== '' && zipVersion !== version) {
     throw new Error(
       `${zip.name} is version ${zipVersion} (${uploaded.meta.main_file ?? 'main file unknown'}), ` +
-        `not ${version}, so it was not published. ${stored}`
+        `not ${version}, so it was not published. ${stored(uploaded.id, product)}`
     )
   }
 
@@ -632,87 +776,15 @@ async function runHeraldPublish({ core, env, fetch = globalThis.fetch, cwd = pro
     core.warning(`The version inside ${zip.name} could not be read, so it was not compared with ${version}.`)
   }
 
-  // What Herald holds for the version: read above, answered by the create below, or read again
-  // after another run created it. Null only when that last read fails.
-  let current = found.status === 200 ? found.data : null
-  let created = false
-  if (found.status === 404) {
-    // Only the version and the ZIP: Herald fills the changelog and the release date from the entry
-    // of this version in the ZIP's changelog.txt or readme.txt, and a date sent here would replace
-    // that one.
-    const answer = await send({ fetch, url: versions, method: 'POST', apiKey, json: { version, zip_id: uploaded.id } })
+  // What Herald holds for the version, and whether this run created it. `current` is null only
+  // when another run created the version and reading it failed.
+  const { current, created } =
+    found.status === 200
+      ? { current: found.data, created: false }
+      : await createVersion({ core, fetch, apiKey, versions, versionUrl, product, version, uploaded })
 
-    // Two runs for one version: the other created it between the read and this call.
-    const raced = answer.status === 400 && /already exists/i.test(answer.reason)
-    if (answer.status !== 201 && !raced) {
-      const left = unconfirmed(answer)
-        ? `Herald may have created the version anyway: run it again, and a version found there is updated. The ZIP is in Herald as ${uploaded.id}.`
-        : stored
-      throw new Error(`Creating ${product} ${version} in Herald failed (${failure(answer)}). ${left}`)
-    }
-
-    created = answer.status === 201
-    current = created ? answer.data : null
-
-    // The other run may stop before its own update, so this one reads what was created and makes
-    // the same corrections to the changelog and the release date. The update decides the outcome
-    // either way, so a read that fails here does not stop the run: it warns that the corrections
-    // were not made.
-    if (raced) {
-      const again = await send({ fetch, url: versionUrl, apiKey })
-      current = again.status === 200 ? again.data : null
-
-      if (current === null) {
-        core.warning(
-          `Another run created ${product} ${version}, and reading it failed (${failure(again)}). ` +
-            'Its changelog header and release date were not corrected: check them in Herald.'
-        )
-      }
-    }
-  }
-
-  // The changelog field takes entries only. Without a file, the header Herald wrote above the
-  // entries it read from the ZIP goes; a changelog with no header is left alone.
-  const entries = changelog ?? entriesOnly(current?.changelog)
-  if (changelog === null && entries !== null) {
-    core.info('Took the version header out of the changelog Herald read from the ZIP.')
-  }
-  const undated = current !== null && !current?.release_date
-
-  // One call for the ZIP, the status and the rest: Herald writes them together, so a refused
-  // update never leaves the version published with the old ZIP.
-  const answer = await send({
-    fetch,
-    url: versionUrl,
-    method: 'PATCH',
-    apiKey,
-    json: {
-      zip_id: uploaded.id,
-      status,
-      ...(entries === null ? {} : { changelog: entries }),
-      ...(undated ? { release_date: `${now.toISOString().slice(0, 10)}T00:00:00Z` } : {}),
-    },
-  })
-
-  if (answer.status !== 200) {
-    // A ZIP Herald already held may have a version pointing at it, this one included.
-    let left = `The version is as it was. The ZIP ${uploaded.id} is in Herald${uploaded.reused ? '' : ', with no version pointing at it'}.`
-    if (unconfirmed(answer)) {
-      left = `Herald did not confirm the update, so the version may or may not be ${status} with the ZIP ${uploaded.id}. Run it again: the version is updated, not created twice.`
-    } else if (created) {
-      left = `The version was created as a draft with the ZIP ${uploaded.id} and is still that draft: the update was not applied.`
-    }
-
-    throw new Error(`Updating ${product} ${version} in Herald failed (${failure(answer)}). ${left}`)
-  }
-
-  // A 200 is not the proof: the answer has to show the status and the ZIP that were asked for.
-  if (answer.data?.status !== status || answer.data?.zip_id !== uploaded.id) {
-    throw new Error(
-      `Herald answered the update of ${product} ${version} with status '${answer.data?.status}' and the ZIP ` +
-        `${answer.data?.zip_id}, not '${status}' and ${uploaded.id}. Check the version in Herald before running it again.`
-    )
-  }
+  const fields = { zip_id: uploaded.id, status, ...corrections({ core, changelog, current, now }) }
+  await updateVersion({ fetch, apiKey, versionUrl, product, version, fields, uploaded, created })
 
   // Herald has no page per version. The product's versions page lists them newest first.
   const versionsUrl = `${base}/admin/products/${encodeURIComponent(product)}/versions`
