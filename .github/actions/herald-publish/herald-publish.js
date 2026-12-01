@@ -27,7 +27,7 @@ const zlib = require('node:zlib')
 
 const { markdownLink } = require('../../lib/github.js')
 const { lines: nonEmptyLines } = require('../../lib/inputs.js')
-const { STELLARWP_VERSION_PATTERN } = require('../../lib/versions.js')
+const { validateVersion: validateReleaseVersion } = require('../../lib/versions.js')
 
 /** Closes every error message raised with nothing of this run written to Herald. */
 const NOTHING = 'Nothing was published to Herald.'
@@ -55,7 +55,7 @@ const HEADER_BYTES = 8192
 const MAIN_FILE_LIMIT = 5 * 1024 * 1024
 
 /**
- * Reads the version to publish: three or four numeric parts, the shape every release has.
+ * Reads the version to publish: the shared rule, with this action's closing line.
  *
  * @param {string} version The `version` input.
  *
@@ -64,20 +64,7 @@ const MAIN_FILE_LIMIT = 5 * 1024 * 1024
  * @returns {string} The version, without surrounding whitespace.
  */
 function validateVersion(version) {
-  const trimmed = String(version ?? '').trim()
-
-  if (trimmed === '') {
-    throw new Error(`No version was given: pass the version being released. ${NOTHING}`)
-  }
-
-  if (!STELLARWP_VERSION_PATTERN.test(trimmed)) {
-    throw new Error(
-      `'${trimmed}' is not a version Herald gets from this action. The action takes three or four numeric parts, ` +
-        `such as 4.17.0 or 4.17.0.1, with no pre-release suffix and no leading v. ${NOTHING}`
-    )
-  }
-
-  return trimmed
+  return validateReleaseVersion(version, NOTHING)
 }
 
 /**

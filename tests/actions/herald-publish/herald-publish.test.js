@@ -444,8 +444,18 @@ describe('herald-publish', () => {
     })
 
     it('refuses a version that is not three or four numeric parts', () => {
-      assert.throws(() => validateVersion('2.2.2-rc.1'), /is not a version Herald gets from this action\. The action takes three or four numeric parts.*Nothing was published to Herald/)
-      assert.throws(() => validateVersion(''), /No version was given/)
+      // The rule and its messages are the ones release-merge and release-publish use, closed by
+      // this action's own line. Nothing in them is about a tag: Herald has none.
+      assert.throws(
+        () => validateVersion('2.2.2-rc.1'),
+        (error) => {
+          assert.match(error.message, /'2\.2\.2-rc\.1' is not a version this action can release\. It takes three or four numeric parts.*Nothing was published to Herald\.$/)
+          assert.doesNotMatch(error.message, /\btag\b/)
+
+          return true
+        }
+      )
+      assert.throws(() => validateVersion(''), /No version was given.*Nothing was published to Herald\.$/)
       assert.strictEqual(validateVersion(' 2.2.2.1 '), '2.2.2.1')
     })
 
