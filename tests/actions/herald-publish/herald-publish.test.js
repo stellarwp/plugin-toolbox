@@ -248,7 +248,7 @@ describe('herald-publish', () => {
     })
 
     it('refuses an empty address and one that is not a URL', () => {
-      assert.throws(() => readUrl(''), /herald-url is empty.*leave the input out for the production one/)
+      assert.throws(() => readUrl(''), /No herald-url was given: pass the address of the Herald instance to publish to/)
       assert.throws(() => readUrl('herald'), /is not a URL/)
     })
 

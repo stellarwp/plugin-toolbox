@@ -96,6 +96,7 @@ jobs:
       # - uses: stellarwp/plugin-toolbox/.github/actions/herald-publish@v1
       #   if: env.HERALD_CONFIGURED == 'true' && steps.merge.outputs.already-published == 'no'
       #   with:
+      #     herald-url: https://herald.example.com
       #     product: my-plugin
       #     version: ${{ inputs.version }}
       #     zip: build/my-plugin.zip

@@ -78,7 +78,8 @@ function validateVersion(version) {
 }
 
 /**
- * Reads the `herald-url` input: where Herald answers, with no path of its own to add.
+ * Reads the `herald-url` input: where Herald answers, with no path of its own to add. There is no
+ * default: the caller names the instance, so a run never reaches one nobody chose.
  *
  * @param {string} url The input value.
  *
@@ -91,9 +92,7 @@ function readUrl(url) {
   const trimmed = String(url ?? '').trim()
 
   if (trimmed === '') {
-    throw new Error(
-      `herald-url is empty: pass the address of the Herald instance, or leave the input out for the production one. ${NOTHING}`
-    )
+    throw new Error(`No herald-url was given: pass the address of the Herald instance to publish to. ${NOTHING}`)
   }
 
   let parsed

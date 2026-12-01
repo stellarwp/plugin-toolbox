@@ -25,6 +25,7 @@ deploy the action runs after the build and before
 - uses: stellarwp/plugin-toolbox/.github/actions/herald-publish@v1
   if: env.HERALD_CONFIGURED == 'true' && steps.merge.outputs.already-published == 'no'
   with:
+    herald-url: https://herald.example.com
     product: my-plugin
     version: ${{ inputs.version }}
     zip: build/my-plugin.zip
@@ -38,8 +39,9 @@ deploy the action runs after the build and before
       build/my-plugin.zip
 ```
 
-`product` is the slug of the product in Herald, which is not always the repository's name. The
-product has to exist: the action creates versions, never products.
+`herald-url` is the address of the Herald instance, and the action has no default for it: the
+workflow says where the release goes. `product` is the slug of the product in Herald, which is not
+always the repository's name. The product has to exist: the action creates versions, never products.
 
 The step runs only where the key exists. A step's `if` cannot read a secret, so the job says whether
 there is one:
@@ -53,8 +55,6 @@ jobs:
 
 The key is meant to be an organization secret, created once and made available to the repositories
 that release to Herald. A repository the secret does not reach skips the step and deploys as before.
-The address needs no setup: the action goes to the production Herald unless `herald-url` says
-otherwise.
 
 ## What it does
 
@@ -118,7 +118,7 @@ own version instead of the entries.
 
 | Input | Required | Default | What it is |
 |---|---|---|---|
-| `herald-url` | no | `https://herald.nexcess.com` | The address of the Herald instance. Pass another one to test against a staging Herald. HTTPS, or plain HTTP for `localhost`. An empty value is refused. |
+| `herald-url` | yes | | The address of the Herald instance to publish to. HTTPS, or plain HTTP for `localhost`. |
 | `product` | yes | | The slug of the product in Herald. |
 | `version` | yes | | The version being released: three or four numeric parts. |
 | `zip` | yes | | The build to upload, a `.zip` path relative to the checkout. |

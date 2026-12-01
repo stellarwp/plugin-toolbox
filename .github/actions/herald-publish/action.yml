@@ -12,11 +12,10 @@ description: Uploads a plugin ZIP to Herald and publishes it as a version of a p
 inputs:
   herald-url:
     description: >-
-      The address of the Herald instance. The production Herald when left out; pass another address
-      to test against a staging one. HTTPS, since the API key goes in every request; plain HTTP is
-      accepted for `localhost` only. An empty value is refused rather than taken as production.
-    required: false
-    default: 'https://herald.nexcess.com'
+      The address of the Herald instance to publish to, e.g. `https://herald.example.com`. There is
+      no default: the caller names it. HTTPS, since the API key goes in every request; plain HTTP is
+      accepted for `localhost` only.
+    required: true
   product:
     description: 'The slug of the product in Herald, as its Products page shows it.'
     required: true
