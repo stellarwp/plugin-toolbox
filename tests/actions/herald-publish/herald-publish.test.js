@@ -250,8 +250,8 @@ describe('herald-publish', () => {
       assert.strictEqual(readUrl(' https://herald.example.com/ '), 'https://herald.example.com')
     })
 
-    it('refuses an address that would send the key in the clear', () => {
-      assert.throws(() => readUrl('http://herald.example.com'), /not HTTPS.*Nothing was published to Herald/)
+    it('refuses an address that would send the key unencrypted', () => {
+      assert.throws(() => readUrl('http://herald.example.com'), /is not HTTPS, so the API key would be sent unencrypted\. Nothing was published to Herald/)
     })
 
     it('takes plain HTTP for a Herald on the same machine', () => {
@@ -263,7 +263,7 @@ describe('herald-publish', () => {
       assert.throws(() => readUrl('https://herald.example.com/?key=1'), /address only/)
     })
 
-    it('links the versions page of the product, with a slug that needs encoding kept safe', async (t) => {
+    it('links the versions page of the product, and encodes a slug that needs it', async (t) => {
       const { core, outputs } = await coreWithOutputs(t)
       const product = 'gift aid'.replace(' ', '%')
       const base = `${BASE}/api/v1/products/${encodeURIComponent(product)}/versions`
@@ -405,7 +405,7 @@ describe('herald-publish', () => {
     })
 
     it('refuses a version that is not three or four numeric parts', () => {
-      assert.throws(() => validateVersion('2.2.2-rc.1'), /is not a version Herald gets from this action.*Nothing was published to Herald/)
+      assert.throws(() => validateVersion('2.2.2-rc.1'), /is not a version Herald gets from this action\. The action takes three or four numeric parts.*Nothing was published to Herald/)
       assert.throws(() => validateVersion(''), /No version was given/)
       assert.strictEqual(validateVersion(' 2.2.2.1 '), '2.2.2.1')
     })
@@ -689,7 +689,7 @@ describe('herald-publish', () => {
         runHeraldPublish({ core, env: publishEnv(), fetch, cwd: checkoutWith(), now: NOW }),
         (error) => {
           assert.match(error.message, /Uploading give-gift-aid\.zip to Herald failed \(no answer: socket hang up\)/)
-          assert.match(error.message, /may have stored the ZIP all the same.*No version was changed/)
+          assert.match(error.message, /may have stored the ZIP anyway\. No version was changed/)
           assert.doesNotMatch(error.message, /Nothing was published/)
 
           return true
@@ -705,7 +705,7 @@ describe('herald-publish', () => {
         runHeraldPublish({ core, env: publishEnv(), fetch, cwd: checkoutWith(), now: NOW }),
         (error) => {
           assert.match(error.message, /Uploading give-gift-aid\.zip to Herald failed \(HTTP 201: \{\}\)/)
-          assert.match(error.message, /may have stored the ZIP all the same/)
+          assert.match(error.message, /may have stored the ZIP anyway/)
           assert.doesNotMatch(error.message, /Nothing was published/)
 
           return true
@@ -713,7 +713,7 @@ describe('herald-publish', () => {
       )
     })
 
-    it('says so when Herald does not answer', async (t) => {
+    it('names the network failure when Herald does not answer', async (t) => {
       const { core } = await coreWithOutputs(t)
       const fetch = async () => {
         throw new TypeError('fetch failed', { cause: new Error('getaddrinfo ENOTFOUND herald.test') })
@@ -762,7 +762,7 @@ describe('herald-publish', () => {
         runHeraldPublish({ core, env: publishEnv(), fetch, cwd: checkoutWith(), now: NOW }),
         (error) => {
           assert.match(error.message, /Creating gift-aid 2\.2\.2 in Herald failed \(no answer: socket hang up\)/)
-          assert.match(error.message, /may have created the version/)
+          assert.match(error.message, /may have created the version anyway: run it again/)
           assert.doesNotMatch(error.message, /no version of gift-aid was changed/)
 
           return true
@@ -785,7 +785,7 @@ describe('herald-publish', () => {
       )
     })
 
-    it('names the product when Herald does not have it', async (t) => {
+    it('says where the ZIP is when the create finds no product', async (t) => {
       const { core } = await coreWithOutputs(t)
       const { fetch } = heraldFetch([
         FRESH[0],

@@ -69,7 +69,7 @@ function validateVersion(version) {
 
   if (!STELLARWP_VERSION_PATTERN.test(trimmed)) {
     throw new Error(
-      `'${trimmed}' is not a version Herald gets from this action. It takes three or four numeric parts, ` +
+      `'${trimmed}' is not a version Herald gets from this action. The action takes three or four numeric parts, ` +
         `such as 4.17.0 or 4.17.0.1, with no pre-release suffix and no leading v. ${NOTHING}`
     )
   }
@@ -104,7 +104,7 @@ function readUrl(url) {
 
   const local = ['localhost', '127.0.0.1'].includes(parsed.hostname)
   if (parsed.protocol !== 'https:' && !(parsed.protocol === 'http:' && local)) {
-    throw new Error(`herald-url '${trimmed}' is not HTTPS, and the API key would travel in the clear. ${NOTHING}`)
+    throw new Error(`herald-url '${trimmed}' is not HTTPS, so the API key would be sent unencrypted. ${NOTHING}`)
   }
 
   if (parsed.username !== '' || parsed.password !== '' || parsed.search !== '' || parsed.hash !== '') {
@@ -205,8 +205,9 @@ function readZip(zip, cwd) {
 /**
  * Reads the `changelog-file` input: the entries of this version, one per line.
  *
- * Herald's changelog field takes entries only, each starting with `* `. A version header, a date or
- * a blank title breaks the page the changelog is shown on, so anything else is refused.
+ * Herald's changelog field takes entries only, and its own check reports a version header there as
+ * an error. The action takes the entries in the form Herald writes them, each starting with `* `,
+ * and refuses a file with any other line.
  *
  * @param {string} input The input value, a path relative to the checkout.
  * @param {string} cwd   The checkout.
@@ -336,8 +337,9 @@ function zipFileStart(zip, entry) {
  * a `.php` right inside the top folder with a `Plugin Name` header, or the `style.css` there with
  * a `Theme Name` header.
  *
- * It is what makes the version check possible before anything is sent, and for a ZIP Herald
- * already holds, which Herald names without saying what is in it.
+ * The action compares it with the version being released before anything is sent. For a ZIP
+ * Herald already holds it is the only version there is to compare: Herald answers that upload
+ * with the id of its record and nothing about what is in it.
  *
  * @param {Buffer} zip The archive.
  *
@@ -482,14 +484,14 @@ async function send({ fetch, url, method = 'GET', apiKey, json, form, timeout = 
  *
  * @param {{status: number, reason: string}} answer What `send` returned.
  *
- * @returns {string} `HTTP 401: invalid API key`, or `no answer: fetch failed`.
+ * @returns {string} `HTTP 401: unauthorized`, or `no answer: fetch failed`.
  */
 function failure(answer) {
   return answer.status === 0 ? `no answer: ${answer.reason}` : `HTTP ${answer.status}: ${answer.reason}`
 }
 
 /**
- * Whether a failed write may have been applied all the same. Only a refusal (4xx) says that Herald
+ * Whether a failed write may have been applied anyway. Only a refusal (4xx) says that Herald
  * wrote nothing. No answer, a server error, or an answer of a shape the action does not expect
  * leaves it unknown.
  *
@@ -541,7 +543,7 @@ async function uploadZip({ fetch, base, apiKey, zip }) {
     return { id: duplicate[1], sha256: '', meta: null, reused: true }
   }
 
-  const left = unconfirmed(answer) ? 'Herald may have stored the ZIP all the same. No version was changed.' : NOTHING
+  const left = unconfirmed(answer) ? 'Herald may have stored the ZIP anyway. No version was changed.' : NOTHING
 
   throw new Error(`Uploading ${zip.name} to Herald failed (${failure(answer)}). ${left}`)
 }
@@ -632,7 +634,7 @@ async function runHeraldPublish({ core, env, fetch = globalThis.fetch, cwd = pro
     const raced = answer.status === 400 && /already exists/i.test(answer.reason)
     if (answer.status !== 201 && !raced) {
       const left = unconfirmed(answer)
-        ? `Herald may have created the version all the same: run it again, and a version found there is updated. The ZIP is in Herald as ${uploaded.id}.`
+        ? `Herald may have created the version anyway: run it again, and a version found there is updated. The ZIP is in Herald as ${uploaded.id}.`
         : stored
       throw new Error(`Creating ${product} ${version} in Herald failed (${failure(answer)}). ${left}`)
     }
