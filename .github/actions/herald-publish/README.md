@@ -189,7 +189,9 @@ own version instead of the entries.
 A run can be repeated after a late failure, for the same version:
 
 - **The version exists.** It is updated to point at the ZIP of this run. No second version is
-  created.
+  created. Its changelog and release date stay as they are: Herald reads them from the ZIP
+  [only when it creates the version](https://github.com/stellarwp/herald/blob/e324034b3f18acc4c2ea806ac7d5ee2fdd6f0870/crates/herald-server/src/routes/versions.rs#L198-L218).
+  To change the changelog of a version that exists, pass `changelog-file`.
 - **The build came out identical.** Herald
   [refuses bytes it already stores](https://github.com/stellarwp/herald/blob/e324034b3f18acc4c2ea806ac7d5ee2fdd6f0870/crates/herald-server/src/routes/zip_upload.rs#L73-L79)
   and names the record in the refusal. The action takes that id and goes on.
