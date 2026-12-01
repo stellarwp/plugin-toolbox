@@ -594,7 +594,7 @@ async function runHeraldPublish({ core, env, fetch = globalThis.fetch, cwd = pro
   // Read before the upload: a key Herald refuses and a product it does not have stop here, with
   // no ZIP left behind. Herald answers 404 for both a missing product and a missing version.
   const found = await send({ fetch, url: versionUrl, apiKey })
-  if (found.status === 404 && /product .* not found/i.test(found.reason)) {
+  if (found.status === 404 && /product\b.*not found/i.test(found.reason)) {
     throw new Error(`Herald has no product '${product}': create it there, or correct the slug. ${NOTHING}`)
   }
 

@@ -664,6 +664,17 @@ describe('herald-publish', () => {
       assert.deepStrictEqual(calls(requests), ['GET /api/v1/products/gift-aid/versions/2.2.2'])
     })
 
+    it('stops before the upload when Herald says the product is missing without naming it', async (t) => {
+      const { core } = await coreWithOutputs(t)
+      const { fetch, requests } = heraldFetch([FRESH[0], { method: 'GET', path: API.version, status: 404, body: { error: 'Product not found' } }])
+
+      await assert.rejects(
+        runHeraldPublish({ core, env: publishEnv(), fetch, cwd: checkoutWith(), now: NOW }),
+        /Herald has no product 'gift-aid'.*Nothing was published to Herald/
+      )
+      assert.deepStrictEqual(calls(requests), ['GET /api/v1/products/gift-aid/versions/2.2.2'])
+    })
+
     it('stops before the upload when Herald refuses the key', async (t) => {
       const { core } = await coreWithOutputs(t)
       const { fetch, requests } = heraldFetch([FRESH[0], { method: 'GET', path: API.version, status: 401, body: { error: 'unauthorized' } }])
