@@ -246,6 +246,7 @@ the check to require in branch protection is `plugin-check / Plugin Check`.
 | `php-version` | `7.4` | PHP that builds `vendor/`. Use the oldest the plugin supports |
 | `exclude-checks` | empty | Checks to skip, one per line. Replaces `.plugin-check.json` when it names any. See [Excluding checks](#excluding-checks) |
 | `cache-paths` | empty | Build caches kept between runs, one path per line, relative to the repository |
+| `memory-limit` | empty | WordPress memory limit for the check, e.g. `512M` or `1G`. Empty keeps the WordPress default (256M with WP-CLI 3). A large plugin needs more, or Plugin Check stops with "Allowed memory size exhausted" and an empty results file |
 | `mode` | `baseline` | `baseline` or `strict`. See [Modes](#modes) |
 | `submodules` | `false` | Passed to `actions/checkout` |
 | `head-ref` | empty | Manual runs only: the branch, tag or commit to check. Empty checks the ref the run started on. See [Manual runs](#manual-runs) |

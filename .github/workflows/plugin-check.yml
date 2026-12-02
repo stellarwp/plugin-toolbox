@@ -104,6 +104,14 @@ on:
         required: false
         type: string
         default: ''
+      memory-limit:
+        description: >-
+          WordPress memory limit for the check, e.g. `512M` or `1G`, or `-1` for none. Empty keeps the
+          WordPress default (256M with WP-CLI 3). A large plugin needs more: Plugin Check stops with
+          "Allowed memory size exhausted" and the results file is empty.
+        required: false
+        type: string
+        default: ''
       mode:
         description: >-
           `baseline`: fail only when a rule has more errors than the baseline. `strict`: fail on any
@@ -528,6 +536,22 @@ jobs:
             sleep 1
           done
           cat "$RUNNER_TEMP/docker-pull.log" 2>/dev/null || true
+
+      # The action writes its own .wp-env.json in the workspace root, so a repository cannot add a
+      # setting to it. wp-env merges .wp-env.override.json from the same folder over that file, and
+      # the action does not touch it. WP_MAX_MEMORY_LIMIT is the limit WordPress applies to WP-CLI
+      # commands that load the admin side, which WP-CLI 3 does. The value is checked first, so only a
+      # size reaches the JSON.
+      - name: Set the memory limit
+        if: ${{ inputs.memory-limit != '' }}
+        env:
+          MEMORY_LIMIT: ${{ inputs.memory-limit }}
+        run: |
+          if ! [[ "$MEMORY_LIMIT" =~ ^(-1|[0-9]+[KMG])$ ]]; then
+            echo "::error title=Plugin Check::memory-limit must be a size such as 512M or 1G, or -1: $MEMORY_LIMIT"
+            exit 1
+          fi
+          echo "{\"config\": {\"WP_MAX_MEMORY_LIMIT\": \"$MEMORY_LIMIT\"}}" > .wp-env.override.json
 
       # Fails on any error, which is expected while a plugin still has known problems: the report
       # job decides pass or fail from the counts. The action writes its results to
