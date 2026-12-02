@@ -65,9 +65,10 @@ function compareVersions(a, b) {
 /**
  * Reads a version to release, refusing anything but three or four numeric parts.
  *
- * A pre-release is refused: the version becomes the tag and the title of a published release, and a
- * beta or RC is not released this way. The release dashboard validates versions with this rule, and
- * release-prep does under the stellarwp changelog versioning.
+ * A pre-release is refused: the release is published under the version as it is written (the tag
+ * and the title of the GitHub release, the version in Herald), and a beta or RC is not released
+ * this way. The release dashboard validates versions with this rule, and release-prep does under
+ * the stellarwp changelog versioning.
  *
  * @param {string} version The `version` input.
  * @param {string} what    What was not done, to close the message, e.g. `Nothing was merged.`
@@ -89,8 +90,8 @@ function validateVersion(version, what) {
   if (!STELLARWP_VERSION_PATTERN.test(trimmed)) {
     throw new Error(
       `'${trimmed}' is not a version this action can release. It takes three or four numeric parts, ` +
-        'such as 4.17.0 or 4.17.0.1: no pre-release suffix and no leading v, because the version ' +
-        `becomes the tag and the title of the published release. ${what}`
+        'such as 4.17.0 or 4.17.0.1, with no pre-release suffix and no leading v: the release is ' +
+        `published under the version as it is written. ${what}`
     )
   }
 

@@ -83,6 +83,28 @@ jobs:
           ref: ${{ steps.merge.outputs.base-sha }}
           persist-credentials: false
 
+      # For a product sold through Herald: upload the build and publish the version there before the
+      # GitHub release. If the upload fails, the deploy stops and no GitHub release is published.
+      # Put the step after the one that builds the ZIP. `zip` is the path of that file in the
+      # checkout, the same file that release-publish gets in `files`.
+      #
+      # The key is the HERALD_API_KEY secret, of the organization or of the environment above.
+      # Without the secret, the step fails before anything is sent to Herald.
+      #
+      # The condition skips the rerun of a version whose GitHub release is already published. That
+      # rerun would replace a ZIP that customers are downloading. `already-published` is about the
+      # GitHub release only: if this step passed and a later step failed, the rerun runs this step
+      # again. It uploads the same ZIP if the build comes out identical, and another ZIP for the
+      # version if it does not.
+      # - uses: stellarwp/plugin-toolbox/.github/actions/herald-publish@v1
+      #   if: steps.merge.outputs.already-published == 'no'
+      #   with:
+      #     herald-url: https://herald.example.com
+      #     product-slug: my-plugin
+      #     version: ${{ inputs.version }}
+      #     zip: build/my-plugin.zip
+      #     api-key: ${{ secrets.HERALD_API_KEY }}
+
       - uses: stellarwp/plugin-toolbox/.github/actions/release-publish@v1
         id: release
         with:
