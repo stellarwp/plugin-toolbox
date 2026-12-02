@@ -1,8 +1,9 @@
 # release-merge
 
 Merges a release: the release branch into the base branch, then the base branch back into develop,
-through the GitHub API. **The base branch is `main`, or `master` where that is the repository's name
-for it**, set with `base-branch`:
+through the GitHub API. The two merges are written together or not at all: a conflict in either one
+leaves both branches as they were. **The base branch is `main`, or `master` where that is the
+repository's name for it**, set with `base-branch`:
 
 ```yaml
 - uses: stellarwp/plugin-toolbox/.github/actions/release-merge@v1
@@ -47,21 +48,42 @@ In this order, stopping at the first failure:
    the branch's `.puprc` lists holds the version and, when the version is already tagged, that the
    tag contains the branch: a retry of this release goes on, a tag made from another commit is
    refused.
-3. Merges the release branch into the base branch as a merge commit, `Merge release/… into main`
-   (or `into master`). When the base already holds the branch, a retry, nothing is merged: the
-   commit to build is then the one the tag points at when the version is already published, and
-   otherwise the base's tip, which has to be the commit that merged the branch. A base that has
-   moved on since, by any commit, is refused. See [Versions it refuses](#versions-it-refuses).
-4. Merges the **merged commit** into develop as a merge commit, `Merge main back into develop
-   (release/…)`. The base branch rather than the release branch, so develop descends from the
-   base and consecutive releases bring one version bump each instead of divergent copies of the
-   same generated lines. Skipped when `develop-branch` is empty, for a repository that has no
-   develop branch.
+3. Makes the merge of the release branch into the base branch, a merge commit `Merge release/… into
+   main` (or `into master`), on a scratch branch: the base is not written yet. When the base
+   already holds the branch, a retry, nothing is merged: the commit to build is then the one the
+   tag points at when the version is already published, and otherwise the base's tip, which has to
+   be the commit that merged the branch. A base that has moved on since, by any commit, is refused.
+   See [Versions it refuses](#versions-it-refuses).
+4. Makes the merge of that **merged commit** into develop, a merge commit `Merge main back into
+   develop (release/…)`, on a second scratch branch. The base branch rather than the release
+   branch, so develop descends from the base and consecutive releases bring one version bump each
+   instead of divergent copies of the same generated lines. Skipped when `develop-branch` is empty,
+   for a repository that has no develop branch.
+5. Moves the base and develop to their merge commits in one update, then deletes the scratch
+   branches. See [Both merges or neither](#both-merges-or-neither).
 
 The merge commit on the base branch is the `base-sha` output: what the caller checks out and builds
 from, and what release-publish tags. GitHub makes both merge commits under the identity of `token`,
 `github-actions[bot]` for the default token, and signs them. The API never fast-forwards, so each
 release is one merge commit in the history.
+
+## Both merges or neither
+
+The merge endpoint has no dry run: it writes the merge commit to the branch it is given. Asked for
+the base and then for develop, a conflict on develop would leave the release on the base with no
+tag and no build, and a hotfix branch cut from the base in that window would ship it.
+
+So each merge is made on a scratch branch, created at the tip the action read:
+`release-merge/<run id>-<attempt>/main` and `release-merge/<run id>-<attempt>/develop`. Only when
+both merge commits exist do the branches move, with the GraphQL mutation
+[`updateRefs`](https://docs.github.com/en/graphql/reference/mutations#updaterefs), which applies
+every update or none. Each branch moves from the tip its merge was made on to the merge commit, a
+fast-forward. A branch that received a commit in the meantime is no longer at that tip: GitHub
+refuses the update, neither branch moves, and the step fails with a message to run it again.
+
+The scratch branches are deleted when the step ends, whatever it did. One that could not be deleted
+is a warning in the log; a run cancelled in the few seconds they exist can leave them too. Nothing
+reads them, and they can be deleted by hand.
 
 The action reads and writes no checkout: it needs none before it, and leaves whatever checkout the
 job has as it was. Check out `base-sha` after it for the steps that build the release.
@@ -78,24 +100,34 @@ does:
 - A version already published counts as a retry only when its tag contains the release branch,
   that is, when it was published from this branch. See [Versions it refuses](#versions-it-refuses).
   release-publish then skips the release.
-- A conflict resolved by hand on the branch, then pushed, is found as an already-merged branch on
-  the next run, which goes on to the step that had not run.
+- A conflict resolved by hand, then pushed, is not found again: the branch then holds the release
+  branch, and the next run goes on from there.
+- A release that is on the base and not on develop, which a deploy stopped by a conflict left
+  before the two merges were written together, gets the merge it lacks: only develop moves.
 
-So a run that failed after merging the base, or in a later step of the caller, is rerun as it is;
-nothing has to be undone first.
+So a run that failed in a later step of the caller is rerun as it is; nothing has to be undone
+first.
 
 ## When a merge conflicts
 
-GitHub refuses the merge, nothing is written for that branch, and the step fails with the branch
-named. The branches already merged stay merged: a conflict merging the base into develop leaves the
-release on the base. Resolve the conflict on the branch by hand, push, and run the step again. The
-API does not say which files conflict; the merge done by hand shows them.
+GitHub refuses the merge and the step fails with the branch named. Neither the base nor develop is
+written, whichever merge conflicted: a conflict merging the base into develop does not leave the
+release on the base.
+
+To resolve it, merge the release branch into the branch named, by hand, resolve the conflict, push,
+and run the step again. That is the release branch for a conflict on develop too: the base does not
+hold the release yet, so there is nothing else to merge from. The next run finds the release
+branch in the branch resolved by hand, with nothing left to conflict on. The API does not say which
+files conflict; the merge done by hand shows them. If the run after that conflicts on develop
+again, the conflict is with a commit the base has and develop lacks: merge the base into develop as
+well.
 
 The log carries this line, on one line:
 
 ```
-MERGE_CONFLICT: merging main into develop conflicted. Resolve it on develop by hand and push,
-then run this step again. Nothing was merged into develop.
+MERGE_CONFLICT: merging main into develop conflicted. Merge release/M26.test into develop by hand,
+resolve the conflict and push, then run this step again. Nothing was merged: main and develop are
+as they were.
 ```
 
 and the `conflict` output names the branch. The [release
@@ -104,8 +136,9 @@ marker `MERGE_CONFLICT` at the start of an output line of the job log, every lin
 runner prefixes with a timestamp. The marker is printed from the script, not written in the
 workflow, so it is not in the step's echoed inputs and only appears when a merge did conflict.
 
-A merge GitHub refuses for another reason (the base branch moved while the merge was being made)
-fails the step without the marker; running the step again is enough.
+A branch that moved while the merges were being made fails the step without the marker, with
+neither branch written; running the step again is enough. So does a merge GitHub refuses for any
+other reason.
 
 ## Versions it refuses
 
@@ -168,7 +201,7 @@ this; without `head`, the tip at that moment is what merges.
 | `version` | yes | | The version being released: three or four numeric parts. |
 | `base-branch` | no | `main` | The branch the release is merged into: `main`, or `master` where that is the repository's name for it. |
 | `develop-branch` | no | `develop` | The branch the base is merged back into. Empty for a repository without one: only the first merge is made. Write `develop-branch: ''` in the caller itself; a `workflow_dispatch` input left empty takes its default, so the empty value cannot be passed through one. |
-| `token` | no | `github.token` | The token for the merges and the reads. Needs `contents: write`. See [The token](#the-token). |
+| `token` | no | `github.token` | The token for the merges, the scratch branches and the reads. Needs `contents: write`. See [The token](#the-token). |
 
 ## Outputs
 
@@ -177,7 +210,7 @@ this; without `head`, the tip at that moment is what merges.
 | `version` | The version released. |
 | `branch` | The release branch merged. |
 | `base-sha` | The commit on the base branch that holds the release: the merge commit, or the base's tip on a retry that found the merge done. The commit to check out and build from; pass it to release-publish as `target`. |
-| `conflict` | The branch a merge conflicted on, or empty. A conflict fails the step, so read it with `continue-on-error` or in a later `if: failure()` step. |
+| `conflict` | The branch a merge conflicted on, or empty. A conflict on either branch leaves both as they were. It fails the step, so read it with `continue-on-error` or in a later `if: failure()` step. |
 | `already-published` | `yes` when the version's GitHub release already existed when the step started (a retry of a published release), `no` otherwise. release-publish skips a published version by itself; read this to skip the steps of your own that write somewhere a retry of an older version must not touch, such as a zip copied to a site or a version written there: `if: steps.merge.outputs.already-published == 'no'`, or `if: steps.merge.outcome == 'success' && steps.merge.outputs.already-published == 'no'` when the merge step runs under `continue-on-error`. Compare with `no`, not with `yes`: `already-published` is among the outputs written last, so a step that failed before them leaves it empty; the `outcome` check covers a failure after them, in the runner's own wrap-up of the step. `conflict` is the one output a failure sets. It says nothing about whether those steps ran: keep them before release-publish, so the release is published only once they are done, and make each one safe to repeat for the same version (the same zip copied again, the same version written again), since a retry after a failed publish runs them again with `no`. |
 
 ## One deploy at a time
@@ -202,18 +235,23 @@ actionlint 1.7 does not know the key and the plugin repositories lint their work
 
 ## The token
 
-The job needs `contents: write`, and the token is used for the two merges and for the branch, tag,
-release and file reads. It only ever reaches github-script's client: it is never handed to git,
-never on a command line and never in the log. The caller's checkout, when there is one, can use
+The job needs `contents: write`, and the token is used for the two merges, the scratch branches
+they are made on, the update that moves the base and develop, and the branch, tag, release and file
+reads. It only ever reaches github-script's client: it is never handed to git, never on a command
+line and never in the log. The caller's checkout, when there is one, can use
 `persist-credentials: false`.
 
 The default `github.token` is enough when the repository's rules allow what the action does: a
-merge written straight to the base branch and to develop. The merges are made through the API, not
-opened as pull requests, so a base branch that only accepts pull requests refuses the merge, with
-any token that is not on the rule's bypass list; a rule that requires signed commits is satisfied,
-since GitHub signs the merge commits it makes. GiveWP's rules are the reference shape: the branches
-are protected from deletion and non-fast-forward pushes, and `github.token` writes the merges. The
-human gate is not the token: the caller puts the job in an environment with required reviewers, and
+fast-forward of the base branch and of develop to a merge commit, and branches created and deleted
+under `release-merge/`. The merges are made through the API, not opened as pull requests, so a base
+branch that only accepts pull requests refuses the update, with any token that is not on the rule's
+bypass list, and so does a rule that restricts who creates branches, for the scratch ones; a rule
+that requires signed commits is satisfied, since GitHub signs the merge commits it makes. GiveWP's
+rules are the reference shape: the branches are protected from deletion and non-fast-forward pushes,
+and `github.token` writes the merges. What `github.token` writes starts no workflow run. Another
+token does, so a workflow that runs on every pushed branch would run on the scratch branches for
+the seconds they exist; leave `release-merge/**` out of its branches then. The human gate is not the
+token: the caller puts the job in an environment with required reviewers, and
 the release branch reached this step after its review and QA approval. A repository whose rules
 still need another actor should pass a GitHub App installation token minted in the run rather than
 a personal access token. What the token needs for the tag is in
@@ -222,8 +260,8 @@ a personal access token. What the token needs for the tag is in
 ## How it runs
 
 One [actions/github-script](https://github.com/actions/github-script) step runs
-[`release-merge.js`](./release-merge.js): the checks and the merges, all through github-script's
-Octokit. The inputs reach the script through environment variables, never interpolated into it, so
+[`release-merge.js`](./release-merge.js): the checks, the merges and the update that moves the two
+branches, all through github-script's Octokit. The inputs reach the script through environment variables, never interpolated into it, so
 a crafted value is data rather than part of the program.
 
 The tests, `node --test` from the repository root, run the action against a recorded client and

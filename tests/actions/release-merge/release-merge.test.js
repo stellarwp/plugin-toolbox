@@ -28,6 +28,8 @@ function mergeEnv(overrides = {}) {
     INPUT_BASE_BRANCH: 'main',
     INPUT_DEVELOP_BRANCH: 'develop',
     GITHUB_REPOSITORY: 'stellarwp/plugin',
+    GITHUB_RUN_ID: '77',
+    GITHUB_RUN_ATTEMPT: '1',
     ...overrides,
   }
 }
@@ -48,6 +50,15 @@ const TIP = {
   main: 'bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb',
   develop: 'cccccccccccccccccccccccccccccccccccccccc',
 }
+
+/** The scratch branches of run 77, first attempt: where each merge is tried before a branch moves. */
+const SCRATCH = {
+  main: 'release-merge/77-1/main',
+  develop: 'release-merge/77-1/develop',
+}
+
+/** The repository's node ID, which the mutation that moves the branches is addressed with. */
+const REPOSITORY_ID = 'R_kgDOplugin'
 
 /** The merge commits GitHub answers with: the release on main, then main on develop. */
 const MERGED = {
@@ -72,6 +83,10 @@ const API = {
   compare: (sha, ref = TIP['release/M26.test']) => `${REPO}/compare/${encodeURIComponent(`${ref}...${sha}`)}`,
   commit: (sha) => `${REPO}/commits/${sha}`,
   merges: `${REPO}/merges`,
+  repository: REPO,
+  refs: `${REPO}/git/refs`,
+  ref: (name) => `${REPO}/git/refs/${encodeURIComponent(`heads/${name}`)}`,
+  graphql: '/graphql',
 }
 
 /**
@@ -153,14 +168,24 @@ function merges(responses) {
   return { method: 'POST', path: API.merges, responses }
 }
 
+/** What the mutation that moves the branches answers: done, or refused with nothing moved. */
+const MOVE = {
+  done: { body: { data: { updateRefs: { clientMutationId: null } } } },
+  refused: { body: { data: { updateRefs: null }, errors: [{ type: 'UNPROCESSABLE', message: 'Ref refs/heads/main is at 9999, not at bbbb' }] } },
+}
+
 /**
- * The rules of the common case: no tag, three branches, a prepared release branch, both merges made.
+ * The rules of the common case: no tag, three branches, a prepared release branch, both merges made
+ * on their scratch branches, and the two branches moved together.
  *
  * @param {object}   options
  * @param {object[]} options.tag      Rules for the tag and release reads; none for an untagged version.
  * @param {string[]} options.branches The branches the repository has.
  * @param {object}   options.files    Files of the release branch to change from the fixture.
  * @param {object[]} options.merges   What the merge requests are answered with.
+ * @param {object}   options.scratch  What creating a scratch branch is answered with.
+ * @param {object}   options.cleanup  What deleting a scratch branch is answered with.
+ * @param {object}   options.move     What the mutation that moves the branches is answered with.
  * @param {object[]} options.extra    Any other rule.
  *
  * @returns {object[]} The rules.
@@ -170,9 +195,23 @@ function repositoryWith({
   branches: names = Object.keys(TIP),
   files: contents = {},
   merges: answers = [MERGE.main, MERGE.develop],
+  scratch = { status: 201, body: {} },
+  cleanup = { status: 204 },
+  move = MOVE.done,
   extra = [],
 } = {}) {
-  return [...tag, ...branches(names), ...files(contents), merges(answers), ...extra]
+  return [
+    ...tag,
+    ...branches(names),
+    ...files(contents),
+    merges(answers),
+    { method: 'POST', path: API.refs, ...scratch },
+    { method: 'DELETE', path: API.ref(SCRATCH.main), ...cleanup },
+    { method: 'DELETE', path: API.ref(SCRATCH.develop), ...cleanup },
+    { method: 'GET', path: API.repository, body: { node_id: REPOSITORY_ID } },
+    { method: 'POST', path: API.graphql, ...move },
+    ...extra,
+  ]
 }
 
 /**
@@ -196,6 +235,45 @@ function requested(requests) {
 function mergesAsked(requests) {
   return requests.filter((request) => request.method === 'POST' && request.path === API.merges).map((request) => request.body)
 }
+
+/**
+ * The branches each request to move them named, in order: one entry per mutation sent.
+ *
+ * @param {object[]} requests The requests recordingFetch recorded.
+ *
+ * @returns {object[][]} `{name, beforeOid, afterOid}` per branch, per mutation.
+ */
+function movesAsked(requests) {
+  return requests
+    .filter((request) => request.method === 'POST' && request.path === API.graphql)
+    .map((request) => {
+      assert.match(request.body.query, /updateRefs\(input: \$input\)/)
+      assert.strictEqual(request.body.variables.input.repositoryId, REPOSITORY_ID)
+
+      return request.body.variables.input.refUpdates
+    })
+}
+
+/**
+ * The writes to the repository, in order, as `METHOD path`: everything but the reads.
+ *
+ * @param {object[]} requests The requests recordingFetch recorded.
+ *
+ * @returns {string[]} One line per write.
+ */
+function written(requests) {
+  return requested(requests.filter((request) => request.method !== 'GET'))
+}
+
+/** The writes of a run that tried both merges and moved nothing: the scratch branches come and go. */
+const SCRATCH_ONLY = [
+  `POST ${API.refs}`,
+  `POST ${API.merges}`,
+  `POST ${API.refs}`,
+  `POST ${API.merges}`,
+  `DELETE ${API.ref(SCRATCH.main)}`,
+  `DELETE ${API.ref(SCRATCH.develop)}`,
+]
 
 describe('release-merge', () => {
   describe('validateVersion', () => {
@@ -325,7 +403,7 @@ describe('release-merge', () => {
   })
 
   describe('runMerge', () => {
-    it('merges the release into the base, then the merged commit back into develop, as two merge commits', async (t) => {
+    it('tries both merges on scratch branches, then moves the base and develop together in one update', async (t) => {
       const { github, requests } = await octokitFor(repositoryWith())
       const { core, outputs, summary } = await coreWithOutputs(t)
 
@@ -339,14 +417,39 @@ describe('release-merge', () => {
         `GET ${API.file('.puprc')}`,
         `GET ${API.file('plugin.php')}`,
         `GET ${API.file('readme.txt')}`,
+        // Each merge is made on a scratch branch at the tip that was read: nothing reaches main or
+        // develop until both merges exist.
+        `POST ${API.refs}`,
         `POST ${API.merges}`,
+        `POST ${API.refs}`,
         `POST ${API.merges}`,
+        `GET ${API.repository}`,
+        `POST ${API.graphql}`,
+        // The scratch branches go last, so the merge commits are reachable when the branches move.
+        `DELETE ${API.ref(SCRATCH.main)}`,
+        `DELETE ${API.ref(SCRATCH.develop)}`,
       ])
+      assert.deepStrictEqual(
+        requests.filter((request) => request.method === 'POST' && request.path === API.refs).map((request) => request.body),
+        [
+          { ref: `refs/heads/${SCRATCH.main}`, sha: TIP.main },
+          { ref: `refs/heads/${SCRATCH.develop}`, sha: TIP.develop },
+        ]
+      )
       assert.deepStrictEqual(mergesAsked(requests), [
         // The tip the version check read, not the branch by name: what was checked is what is merged.
-        { base: 'main', head: TIP['release/M26.test'], commit_message: 'Merge release/M26.test into main' },
-        // The commit just made on main, not main by name: develop gets exactly what is released.
-        { base: 'develop', head: MERGED.main, commit_message: 'Merge main back into develop (release/M26.test)' },
+        // The message names main, the branch the commit is for, not the scratch branch.
+        { base: SCRATCH.main, head: TIP['release/M26.test'], commit_message: 'Merge release/M26.test into main' },
+        // The commit just made for main, not main by name: develop gets exactly what is released.
+        { base: SCRATCH.develop, head: MERGED.main, commit_message: 'Merge main back into develop (release/M26.test)' },
+      ])
+      // One mutation for both branches, each from the tip the merge was made on to its merge commit:
+      // GitHub moves both or neither, and a branch that is no longer at that tip is refused.
+      assert.deepStrictEqual(movesAsked(requests), [
+        [
+          { name: 'refs/heads/main', beforeOid: TIP.main, afterOid: MERGED.main },
+          { name: 'refs/heads/develop', beforeOid: TIP.develop, afterOid: MERGED.develop },
+        ],
       ])
       assert.deepStrictEqual(outputs(), {
         branch: 'release/M26.test',
@@ -451,6 +554,7 @@ describe('release-merge', () => {
 
       assert.ok(!requested(requests).some((line) => line.includes('develop')), requested(requests).join('\n'))
       assert.strictEqual(mergesAsked(requests).length, 1)
+      assert.deepStrictEqual(movesAsked(requests), [[{ name: 'refs/heads/main', beforeOid: TIP.main, afterOid: MERGED.main }]])
       assert.strictEqual(outputs()['base-sha'], MERGED.main)
       assert.strictEqual(outputs()['develop-branch'], '')
       assert.strictEqual(outputs().conflict, '')
@@ -485,6 +589,26 @@ describe('release-merge', () => {
       assert.ok(!requested(requests).some((line) => line.startsWith(`GET ${API.commit('')}`)), requested(requests).join('\n'))
       // The second merge still asks for that commit, which develop already has.
       assert.strictEqual(mergesAsked(requests)[1].head, MERGED.main)
+      // Neither branch has anything to receive, so nothing is moved: the scratch branches come and go.
+      assert.deepStrictEqual(written(requests), SCRATCH_ONLY)
+    })
+
+    it('moves only develop on a retry that finds the release on the base and not yet on develop', async (t) => {
+      // What a deploy stopped by a develop conflict left before the two merges were written
+      // together: the release on main, published or not, and develop without it.
+      const { github, requests } = await octokitFor(
+        repositoryWith({
+          merges: [MERGE.done, MERGE.develop],
+          extra: [commit(MERGED.main, [TIP.main, TIP['release/M26.test']])],
+        }).map((rule) => (rule.path === API.branch('main') ? { ...rule, body: { name: 'main', commit: { sha: MERGED.main } } } : rule))
+      )
+      const { core, outputs, summary } = await coreWithOutputs(t)
+
+      await runMerge({ github, core, env: mergeEnv() })
+
+      assert.deepStrictEqual(movesAsked(requests), [[{ name: 'refs/heads/develop', beforeOid: TIP.develop, afterOid: MERGED.develop }]])
+      assert.strictEqual(outputs()['base-sha'], MERGED.main)
+      assert.match(summary(), /\[main\]\(.*\) already had \[release\/M26\.test\]\(.*\), merged \[main\]\(.*\) into \[develop\]\(.*\)\.$/m)
     })
 
     it('goes on with an unpublished retry whose base tip is the commit that merged the branch', async (t) => {
@@ -500,14 +624,16 @@ describe('release-merge', () => {
 
       await runMerge({ github, core, env: mergeEnv() })
 
-      // The tip is read after the merge answered already merged, by the hash it then read, and
-      // before the develop merge; no version file is read at the base.
-      assert.deepStrictEqual(requested(requests).slice(-5), [
+      // The tip the scratch branch was made at is the one checked, after the merge answered already
+      // merged and before the develop merge; main is not read again, and no version file at the base.
+      assert.deepStrictEqual(requested(requests).slice(-7), [
+        `POST ${API.refs}`,
         `POST ${API.merges}`,
-        `GET ${API.branch('main')}`,
         `GET ${API.commit(MERGED.main)}`,
+        `POST ${API.refs}`,
         `POST ${API.merges}`,
-        `GET ${API.branch('develop')}`,
+        `DELETE ${API.ref(SCRATCH.main)}`,
+        `DELETE ${API.ref(SCRATCH.develop)}`,
       ])
       assert.strictEqual(outputs()['base-sha'], MERGED.main)
       assert.strictEqual(mergesAsked(requests)[1].head, MERGED.main)
@@ -537,7 +663,7 @@ describe('release-merge', () => {
         )
 
         // Refused before the develop merge, and the outputs are not set.
-        assert.strictEqual(mergesAsked(requests).length, 1)
+        assert.deepStrictEqual(written(requests), [`POST ${API.refs}`, `POST ${API.merges}`, `DELETE ${API.ref(SCRATCH.main)}`])
         assert.deepStrictEqual(outputs(), {})
       }
     })
@@ -612,47 +738,107 @@ describe('release-merge', () => {
       assert.deepStrictEqual(mergesAsked(requests), [])
     })
 
-    it('prints the MERGE_CONFLICT marker and merges nothing when the release conflicts with the base', async (t) => {
+    it('prints the MERGE_CONFLICT marker and writes nothing when the release conflicts with the base', async (t) => {
       const { github, requests } = await octokitFor(repositoryWith({ merges: [MERGE.conflict] }))
       const { core, outputs, logged } = await coreWithOutputs(t)
 
       await assert.rejects(
         runMerge({ github, core, env: mergeEnv() }),
-        /release\/M26\.test into main stopped on a conflict.*Nothing was merged into main/s
+        /release\/M26\.test into main stopped on a conflict\. Merge release\/M26\.test into main by hand, resolve the conflict and push, then run this step again\. Nothing was merged: main and develop are as they were\./
       )
 
       // The marker opens a line of its own: that is what the dashboard's detector anchors on.
-      assert.match(logged(), /^MERGE_CONFLICT: .*release\/M26\.test.*main/m)
+      assert.match(logged(), /^MERGE_CONFLICT: merging release\/M26\.test into main conflicted\. Merge release\/M26\.test into main by hand.*main and develop are as they were\.$/m)
       assert.strictEqual(outputs().conflict, 'main')
-      assert.strictEqual(mergesAsked(requests).length, 1, 'develop was never asked for')
+      // Develop was never tried, and the one scratch branch is gone.
+      assert.deepStrictEqual(written(requests), [`POST ${API.refs}`, `POST ${API.merges}`, `DELETE ${API.ref(SCRATCH.main)}`])
     })
 
-    it('prints the marker and names develop when the merged base conflicts with develop', async (t) => {
+    it('leaves the base as it was when the merge back into develop conflicts, and names develop', async (t) => {
       const { github, requests } = await octokitFor(repositoryWith({ merges: [MERGE.main, MERGE.conflict] }))
       const { core, outputs, logged } = await coreWithOutputs(t)
 
       await assert.rejects(
         runMerge({ github, core, env: mergeEnv() }),
-        /main into develop stopped on a conflict.*merges already done are kept.*Nothing was merged into develop/s
+        /main into develop stopped on a conflict\. Merge release\/M26\.test into develop by hand, resolve the conflict and push, then run this step again\. Nothing was merged: main and develop are as they were\./
       )
 
-      assert.match(logged(), /^MERGE_CONFLICT: .*main.*develop/m)
+      assert.match(logged(), /^MERGE_CONFLICT: merging main into develop conflicted\. Merge release\/M26\.test into develop by hand.*main and develop are as they were\.$/m)
       assert.strictEqual(outputs().conflict, 'develop')
-      // The release did reach the base: a retry finds that merge done and only redoes develop.
-      assert.deepStrictEqual(mergesAsked(requests).map((merge) => merge.base), ['main', 'develop'])
+      // The merge for main was made, on its scratch branch only: main is never asked to move, so
+      // the release is not on it while develop waits for a person.
+      assert.deepStrictEqual(written(requests), SCRATCH_ONLY)
+      assert.deepStrictEqual(movesAsked(requests), [])
+      assert.ok(!requested(requests).includes(`GET ${API.repository}`), requested(requests).join('\n'))
     })
 
-    it('fails without the marker when GitHub refuses the merge because the base moved', async (t) => {
-      const { github } = await octokitFor(repositoryWith({ merges: [MERGE.moved] }))
+    it('names only the base as unchanged when there is no develop branch', async (t) => {
+      const { github } = await octokitFor(repositoryWith({ branches: ['release/M26.test', 'main'], merges: [MERGE.conflict] }))
+      const { core, logged } = await coreWithOutputs(t)
+
+      await assert.rejects(runMerge({ github, core, env: mergeEnv({ INPUT_DEVELOP_BRANCH: '' }) }), /Nothing was merged: main is as it was\./)
+      assert.match(logged(), /^MERGE_CONFLICT: .*Nothing was merged: main is as it was\.$/m)
+    })
+
+    it('fails without the marker when GitHub refuses a merge for any other reason', async (t) => {
+      const { github, requests } = await octokitFor(repositoryWith({ merges: [MERGE.moved] }))
       const { core, outputs, logged } = await coreWithOutputs(t)
 
       await assert.rejects(
         runMerge({ github, core, env: mergeEnv() }),
-        /main moved while the merge was being made.*Base branch was modified.*Run this step again/s
+        /Merging release\/M26\.test into main failed \(HTTP 409\): Base branch was modified.*Nothing was merged: main and develop are as they were\./s
       )
 
       assert.doesNotMatch(logged(), /MERGE_CONFLICT/)
       assert.strictEqual(outputs().conflict, undefined)
+      assert.deepStrictEqual(written(requests).at(-1), `DELETE ${API.ref(SCRATCH.main)}`)
+    })
+
+    it('fails with neither branch moved, and says to run again, when a branch moved while the merges were made', async (t) => {
+      // A commit reached main after its tip was read. The merge commit was made on the old tip, so
+      // GitHub refuses the update, and with it the one for develop.
+      const { github, requests } = await octokitFor(repositoryWith({ move: MOVE.refused }))
+      const { core, outputs, logged } = await coreWithOutputs(t)
+
+      await assert.rejects(
+        runMerge({ github, core, env: mergeEnv() }),
+        /GitHub refused to move main and develop together.*Ref refs\/heads\/main is at 9999, not at bbbb.*Nothing was merged: main and develop are as they were\..*Run this step again/s
+      )
+
+      // Not a conflict for a person to resolve: no marker, so the dashboard shows a failure to retry.
+      assert.doesNotMatch(logged(), /MERGE_CONFLICT/)
+      assert.deepStrictEqual(outputs(), {})
+      assert.strictEqual(movesAsked(requests).length, 1, 'the update is asked for once, not again')
+      assert.deepStrictEqual(written(requests).slice(-2), [`DELETE ${API.ref(SCRATCH.main)}`, `DELETE ${API.ref(SCRATCH.develop)}`])
+    })
+
+    it('fails before any merge when the scratch branch cannot be created', async (t) => {
+      const { github, requests } = await octokitFor(
+        repositoryWith({ scratch: { status: 403, body: { message: 'Resource not accessible by integration' } } })
+      )
+      const { core, outputs } = await coreWithOutputs(t)
+
+      await assert.rejects(
+        runMerge({ github, core, env: mergeEnv() }),
+        /Creating the scratch branch release-merge\/77-1\/main failed \(HTTP 403\): Resource not accessible by integration.*Nothing was merged: main and develop are as they were\./s
+      )
+
+      // Nothing was created, so there is nothing to merge on and nothing to delete.
+      assert.deepStrictEqual(written(requests), [`POST ${API.refs}`])
+      assert.deepStrictEqual(outputs(), {})
+    })
+
+    it('warns and still succeeds when a scratch branch cannot be deleted after the branches moved', async (t) => {
+      const { github, requests } = await octokitFor(repositoryWith({ cleanup: { status: 500, body: { message: 'boom' } } }))
+      const { core, outputs, logged } = await coreWithOutputs(t)
+
+      await runMerge({ github, core, env: mergeEnv() })
+
+      // Both deletions are tried, and the release is merged whatever they answer.
+      assert.match(logged(), /::warning::.*scratch branch release-merge\/77-1\/main.*boom.*Delete it by hand/)
+      assert.match(logged(), /::warning::.*scratch branch release-merge\/77-1\/develop/)
+      assert.strictEqual(movesAsked(requests).length, 1)
+      assert.strictEqual(outputs()['base-sha'], MERGED.main)
     })
 
     it('refuses a version the branch does not hold, naming the file, before merging anything', async (t) => {

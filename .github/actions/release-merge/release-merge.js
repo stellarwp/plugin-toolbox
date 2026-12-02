@@ -6,7 +6,9 @@
  * after this action and its build, at the commit this one leaves on the base (`base-sha`).
  *
  * runMerge checks the inputs and the version against the repository's tags, then asks GitHub for
- * the two merges. Everything goes through the Octokit github-script supplies: the action reads and
+ * the two merges. Each is made on a scratch branch first, and the base and develop then move to
+ * their merge commits in one update, both or neither: a conflict in either merge leaves the two as
+ * they were. Everything goes through the Octokit github-script supplies: the action reads and
  * writes no checkout, so a test runs it against a recorded client and asserts the requests.
  *
  * Every step is safe to run again after a late failure: a branch that already holds the release
@@ -117,7 +119,7 @@ function mergeMessage(from, into) {
  * Whether a failed merge request is GitHub reporting a conflict, as opposed to any other refusal.
  *
  * The merge endpoint answers 409 for two things: a conflict between the branches, and a base that
- * moved while the merge was being made. Only the first is a conflict for the caller to resolve.
+ * moved while the merge was being made. Only the first is a conflict for a person to resolve.
  *
  * @param {Error} error The Octokit error.
  *
@@ -341,63 +343,165 @@ async function commitMergesBranch({ github, owner, repo, branch, ref, sha }) {
 }
 
 /**
- * Merges one branch, or commit, into another as a merge commit, through the API.
+ * Creates the scratch branch a merge is tried on, at the tip of the branch the merge is for.
  *
- * GitHub makes the merge commit under the token's identity and signs it. A base that already holds
- * the head answers 204 and nothing is written, which is what a retry after a late failure finds. A
- * conflict prints the MERGE_CONFLICT marker on a line of its own, where the release dashboard looks
- * for it, and fails; nothing is written for that branch.
+ * The merge endpoint has no dry run: it writes the merge commit to the branch it is given. Given
+ * the base or develop itself, the first merge would be on the remote before the second was tried.
  *
  * @param {object} options
- * @param {object} options.github  The Octokit github-script supplies.
- * @param {object} options.core    The @actions/core toolkit.
- * @param {string} options.owner   The repository owner.
- * @param {string} options.repo    The repository name.
- * @param {string} options.into    The branch merged into, e.g. `main`.
- * @param {string} options.head    What is merged: a branch name or a commit hash.
- * @param {string} options.message The merge commit message.
- * @param {string} options.label   How to name `head` in the log, e.g. `release/M26.test`.
+ * @param {object} options.github    The Octokit github-script supplies.
+ * @param {string} options.owner     The repository owner.
+ * @param {string} options.repo      The repository name.
+ * @param {string} options.name      The scratch branch to create.
+ * @param {string} options.sha       The commit to create it at.
+ * @param {string} options.unchanged What to close the message with: the branches that were not written.
+ *
+ * @throws {Error} When GitHub refuses to create the branch.
+ *
+ * @returns {Promise<void>} Resolves once the branch exists.
+ */
+async function createScratch({ github, owner, repo, name, sha, unchanged }) {
+  try {
+    await github.rest.git.createRef({ owner, repo, ref: `refs/heads/${name}`, sha })
+  } catch (error) {
+    throw new Error(
+      `Creating the scratch branch ${name} failed (HTTP ${error?.status}): ${error?.message}. Each merge is ` +
+        `tried on a scratch branch first, so the token has to be allowed to create and delete it. ${unchanged}`
+    )
+  }
+}
+
+/**
+ * Deletes the scratch branches of a run, whatever the run did with them.
+ *
+ * A branch that cannot be deleted is a warning, not a failure: by then the release is merged or
+ * the run has already failed with its own message, and nothing reads a scratch branch.
+ *
+ * @param {object}   options
+ * @param {object}   options.github The Octokit github-script supplies.
+ * @param {object}   options.core   The @actions/core toolkit.
+ * @param {string}   options.owner  The repository owner.
+ * @param {string}   options.repo   The repository name.
+ * @param {string[]} options.names  The scratch branches that were created.
+ *
+ * @returns {Promise<void>} Resolves once every deletion was tried.
+ */
+async function deleteScratch({ github, core, owner, repo, names }) {
+  for (const name of names) {
+    try {
+      await github.rest.git.deleteRef({ owner, repo, ref: `heads/${name}` })
+    } catch (error) {
+      core.warning(
+        `The scratch branch ${name} could not be deleted (HTTP ${error?.status}): ${error?.message}. ` +
+          'Delete it by hand; nothing reads it.'
+      )
+    }
+  }
+}
+
+/**
+ * Makes one merge commit, on a scratch branch at the tip of the branch the commit is for. That
+ * branch is not written here: moveBranches moves it to the commit once every merge is made.
+ *
+ * GitHub makes the merge commit under the token's identity and signs it. A tip that already holds
+ * the head answers 204 and nothing is written, which is what a retry after a late failure finds. A
+ * conflict prints the MERGE_CONFLICT marker on a line of its own, where the release dashboard looks
+ * for it, and fails.
+ *
+ * @param {object} options
+ * @param {object} options.github    The Octokit github-script supplies.
+ * @param {object} options.core      The @actions/core toolkit.
+ * @param {string} options.owner     The repository owner.
+ * @param {string} options.repo      The repository name.
+ * @param {string} options.into      The branch the merge is for, e.g. `main`.
+ * @param {string} options.scratch   The scratch branch the merge is made on, at `tip`.
+ * @param {string} options.tip       The commit `into` was read at.
+ * @param {string} options.head      What is merged: a commit hash.
+ * @param {string} options.message   The merge commit message.
+ * @param {string} options.label     How to name `head` in the log, e.g. `release/M26.test`.
+ * @param {string} options.branch    The release branch: what a person merges into `into` to resolve
+ *                                   a conflict, whichever merge it was.
+ * @param {string} options.unchanged What to close a failure message with: the branches that were
+ *                                   not written.
  *
  * @throws {Error} When the merge conflicts or GitHub refuses it.
  *
  * @returns {Promise<{merged: boolean, sha: string}>} Whether a merge commit was made, and the commit
- *          `into` points at afterwards: the merge commit, or its tip when there was nothing to merge.
+ *          `into` is to hold: the merge commit, or `tip` when there was nothing to merge.
  */
-async function mergeInto({ github, core, owner, repo, into, head, message, label }) {
+async function mergeInto({ github, core, owner, repo, into, scratch, tip, head, message, label, branch, unchanged }) {
   let response
   try {
-    response = await github.rest.repos.merge({ owner, repo, base: into, head, commit_message: message })
+    response = await github.rest.repos.merge({ owner, repo, base: scratch, head, commit_message: message })
   } catch (error) {
     if (isConflict(error)) {
+      const resolve = `Merge ${branch} into ${into} by hand, resolve the conflict and push, then run this step again.`
+
       // core.info prints a plain line: the marker has to open an output line to count, see the README.
       core.setOutput('conflict', into)
-      core.info(
-        `MERGE_CONFLICT: merging ${label} into ${into} conflicted. Resolve it on ${into} by hand and ` +
-          `push, then run this step again. Nothing was merged into ${into}.`
-      )
-      throw new Error(
-        `Merging ${label} into ${into} stopped on a conflict. Resolve it on ${into} by hand and push, ` +
-          `then run this step again: the merges already done are kept. Nothing was merged into ${into}.`
-      )
+      core.info(`MERGE_CONFLICT: merging ${label} into ${into} conflicted. ${resolve} ${unchanged}`)
+      throw new Error(`Merging ${label} into ${into} stopped on a conflict. ${resolve} ${unchanged}`)
     }
 
-    if (error?.status === 409) {
-      throw new Error(
-        `Merging ${label} into ${into} was refused: ${into} moved while the merge was being made ` +
-          `(${error.message}). Run this step again; the merges already done are kept.`
-      )
-    }
-
-    throw new Error(`Merging ${label} into ${into} failed (HTTP ${error?.status}): ${error?.message}`)
+    throw new Error(`Merging ${label} into ${into} failed (HTTP ${error?.status}): ${error?.message}. ${unchanged}`)
   }
 
   if (response.status === 204) {
     core.info(`${into} already has ${label}: nothing to merge.`)
 
-    return { merged: false, sha: await readBranchTip({ github, owner, repo, branch: into }) }
+    return { merged: false, sha: tip }
   }
 
   return { merged: true, sha: response.data.sha }
+}
+
+/** The mutation that moves several branches at once: GitHub applies every update or none. */
+const UPDATE_REFS = `mutation ($input: UpdateRefsInput!) {
+  updateRefs(input: $input) {
+    clientMutationId
+  }
+}`
+
+/**
+ * Moves the base and develop to their merge commits in one update, so the remote never holds one
+ * merge without the other.
+ *
+ * Each branch is moved from the tip its merge was made on. A branch that is no longer at that tip
+ * is refused, and GitHub then moves none of them; the merge commit descends from the tip, so the
+ * move is a fast-forward and never needs to be forced.
+ *
+ * @param {object}   options
+ * @param {object}   options.github    The Octokit github-script supplies.
+ * @param {string}   options.owner     The repository owner.
+ * @param {string}   options.repo      The repository name.
+ * @param {object[]} options.moves     `{branch, from, to}` per branch: the tip it was read at and
+ *                                     the merge commit made on that tip.
+ * @param {string}   options.unchanged What to close the message with: the branches that were not written.
+ *
+ * @throws {Error} When the repository cannot be read, or GitHub refuses the update.
+ *
+ * @returns {Promise<void>} Resolves once the branches are moved.
+ */
+async function moveBranches({ github, owner, repo, moves, unchanged }) {
+  let repositoryId
+  try {
+    repositoryId = (await github.rest.repos.get({ owner, repo })).data.node_id
+  } catch (error) {
+    throw new Error(`Reading ${owner}/${repo} failed (HTTP ${error?.status}): ${error?.message}. ${unchanged}`)
+  }
+
+  const refUpdates = moves.map(({ branch, from, to }) => ({ name: `refs/heads/${branch}`, beforeOid: from, afterOid: to }))
+  try {
+    await github.graphql(UPDATE_REFS, { input: { repositoryId, refUpdates } })
+  } catch (error) {
+    const names = moves.map(({ branch }) => branch)
+
+    throw new Error(
+      `GitHub refused to move ${names.join(' and ')}${names.length > 1 ? ' together' : ''}: ${error?.message}. ` +
+        `${unchanged} A branch that received a commit while the merges were being made is refused ` +
+        'this way. Run this step again.'
+    )
+  }
 }
 
 /**
@@ -411,6 +515,11 @@ async function mergeInto({ github, core, owner, repo, into, head, message, label
  * commit in the history. A repository without a develop branch leaves `develop-branch` empty, and
  * only the first merge is made.
  *
+ * The two merges are written together or not at all. Each is made on a scratch branch, and the
+ * base and develop move to their merge commits in one update once both exist. Written one after
+ * the other, a conflict on develop would leave the release on the base with no tag and no build,
+ * where a hotfix branch cut from the base would ship it.
+ *
  * Nothing is read from or written to a checkout: the caller checks out `base-sha` afterwards for
  * the steps that build the release from it.
  *
@@ -420,9 +529,9 @@ async function mergeInto({ github, core, owner, repo, into, head, message, label
  * @param {object} options.env    The environment the action manifest put its inputs in.
  *
  * @throws {Error} When an input is wrong, a branch is missing, the tag exists without a release, a
- *                 merge conflicts, or a read or a merge fails.
+ *                 merge conflicts, a branch moved while the merges were made, or a read or a write fails.
  *
- * @returns {Promise<void>} Resolves once both merges are made and the outputs are set,
+ * @returns {Promise<void>} Resolves once both branches hold their merge and the outputs are set,
  *          `already-published` among them: `yes` when the version's release already existed when the step started.
  */
 async function runMerge({ github, core, env }) {
@@ -454,9 +563,11 @@ async function runMerge({ github, core, env }) {
         'the deploy again on the branch as it is now. Nothing was merged.'
     )
   }
-  for (const name of develop === null ? [base] : [base, develop]) {
-    await readBranchTip({ github, owner, repo, branch: name })
-  }
+
+  // The tips of the base and develop are read once too: each merge is made on its tip, and the
+  // branch moves from that tip to the merge commit or not at all.
+  const baseTip = await readBranchTip({ github, owner, repo, branch: base })
+  const developTip = develop === null ? null : await readBranchTip({ github, owner, repo, branch: develop })
 
   await assertBranchHoldsVersion({ github, owner, repo, branch, ref: branchSha, version })
 
@@ -475,58 +586,83 @@ async function runMerge({ github, core, env }) {
     core.info(`${version} is already published (${releaseUrl}) from ${branch}: nothing to publish again.`)
   }
 
-  const { merged: mergedBase, sha: mergedSha } = await mergeInto({
-    github,
-    core,
-    owner,
-    repo,
-    into: base,
-    head: branchSha,
-    message: mergeMessage(branch, base),
-    label: branch,
-  })
+  // Until the move at the end, the only branches written are the scratch ones, named after the
+  // run so that no two runs share one. Every failure from here on closes with this sentence.
+  const unchanged = `Nothing was merged: ${develop === null ? `${base} is as it was` : `${base} and ${develop} are as they were`}.`
+  const scratchPrefix = `release-merge/${env.GITHUB_RUN_ID}-${env.GITHUB_RUN_ATTEMPT}`
+  const scratch = []
+  const mergeOnScratch = async ({ into, tip, ...merge }) => {
+    const name = `${scratchPrefix}/${into}`
+    await createScratch({ github, owner, repo, name, sha: tip, unchanged })
+    scratch.push(name)
 
-  // base-sha is the commit the release is published at and built from. A merge that was made is
-  // that merge commit, which holds the version the branch was just checked for. A retry that found
-  // the merge done gets the base's tip, and that tip is only this release while nothing has been
-  // merged or pushed since: a publish that failed after the deploy, then another release, then a
-  // retry would build the later release's code and publish it under this version, since the
-  // caller's deploy and publish each skip what they find done. So when the version is already
-  // published, the retry builds the commit the tag was made from, what was published, and the base
-  // moving on changes nothing; when it is not, the tip has to be the commit that merged the branch.
-  let baseSha = mergedSha
-  if (!mergedBase) {
-    if (tagged) {
-      baseSha = tagSha
-      core.info(`${version} builds at ${tagSha}, the commit it was published from.`)
-    } else if (!(await commitMergesBranch({ github, owner, repo, branch, ref: branchSha, sha: mergedSha }))) {
-      throw new Error(
-        `${base} already had ${branch} and has moved on since: its tip ${mergedSha} is not the commit that merged ` +
-          `${branch}, so a build from it would publish other changes under ${version}. There is nothing left ` +
-          `to merge for ${version}; finish it by hand at the commit that merged ${branch} into ${base}, or ` +
-          'release another version. Nothing was merged.'
-      )
-    }
+    return mergeInto({ github, core, owner, repo, into, scratch: name, tip, branch, unchanged, ...merge })
   }
 
-  // The second merge takes that commit, not the base's name, so develop receives exactly what is
-  // being released even if the base moves on.
+  let mergedBase
   let mergedDevelop = null
-  if (develop === null) {
-    core.info(`develop-branch is empty: ${base} is not merged back into a develop branch.`)
-  } else {
-    mergedDevelop = (
-      await mergeInto({
-        github,
-        core,
-        owner,
-        repo,
+  let baseSha
+  try {
+    const onBase = await mergeOnScratch({
+      into: base,
+      tip: baseTip,
+      head: branchSha,
+      message: mergeMessage(branch, base),
+      label: branch,
+    })
+    mergedBase = onBase.merged
+
+    // base-sha is the commit the release is published at and built from. A merge that was made is
+    // that merge commit, which holds the version the branch was just checked for. A retry that found
+    // the merge done gets the base's tip, and that tip is only this release while nothing has been
+    // merged or pushed since: a publish that failed after the deploy, then another release, then a
+    // retry would build the later release's code and publish it under this version, since the
+    // caller's deploy and publish each skip what they find done. So when the version is already
+    // published, the retry builds the commit the tag was made from, what was published, and the base
+    // moving on changes nothing; when it is not, the tip has to be the commit that merged the branch.
+    baseSha = onBase.sha
+    if (!mergedBase) {
+      if (tagged) {
+        baseSha = tagSha
+        core.info(`${version} builds at ${tagSha}, the commit it was published from.`)
+      } else if (!(await commitMergesBranch({ github, owner, repo, branch, ref: branchSha, sha: baseTip }))) {
+        throw new Error(
+          `${base} already had ${branch} and has moved on since: its tip ${baseTip} is not the commit that merged ` +
+            `${branch}, so a build from it would publish other changes under ${version}. There is nothing left ` +
+            `to merge for ${version}; finish it by hand at the commit that merged ${branch} into ${base}, or ` +
+            'release another version. Nothing was merged.'
+        )
+      }
+    }
+
+    const moves = mergedBase ? [{ branch: base, from: baseTip, to: baseSha }] : []
+
+    // The second merge takes that commit, not the base's name, so develop receives exactly what is
+    // being released even if the base moves on.
+    if (develop === null) {
+      core.info(`develop-branch is empty: ${base} is not merged back into a develop branch.`)
+    } else {
+      const onDevelop = await mergeOnScratch({
         into: develop,
+        tip: developTip,
         head: baseSha,
         message: `Merge ${base} back into ${develop} (${branch})`,
         label: base,
       })
-    ).merged
+      mergedDevelop = onDevelop.merged
+      if (mergedDevelop) {
+        moves.push({ branch: develop, from: developTip, to: onDevelop.sha })
+      }
+    }
+
+    // Both merges exist: the branches move to them now, together. A retry that found a merge done
+    // has nothing to move for that branch.
+    if (moves.length > 0) {
+      await moveBranches({ github, owner, repo, moves, unchanged })
+    }
+  } finally {
+    // After the move, not before: until then the scratch branches are what keeps the merge commits.
+    await deleteScratch({ github, core, owner, repo, names: scratch })
   }
 
   // One item of the list the deploy's actions write to the job summary, with each branch as a link.
