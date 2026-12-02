@@ -76,10 +76,21 @@ tag and no build, and a hotfix branch cut from the base in that window would shi
 So each merge is made on a scratch branch, created at the tip the action read:
 `release-merge/<run id>-<attempt>/main` and `release-merge/<run id>-<attempt>/develop`. Only when
 both merge commits exist do the branches move, with the GraphQL mutation
-[`updateRefs`](https://docs.github.com/en/graphql/reference/mutations#updaterefs), which applies
+[`updateRefs`](https://docs.github.com/en/graphql/reference/git#mutation-updaterefs), which applies
 every update or none. Each branch moves from the tip its merge was made on to the merge commit, a
 fast-forward. A branch that received a commit in the meantime is no longer at that tip: GitHub
 refuses the update, neither branch moves, and the step fails with a message to run it again.
+
+GitHub's answer to an update it does not make gives no reason for a branch that moved, so the step
+reads the two branches again before it fails, and the message says what it found:
+
+- A branch received a commit. The message names it. Run the step again.
+- Both branches are where they were. A rule or the token refused the update, and GitHub's answer
+  names it, such as a base branch that only takes pull requests. Change that first.
+- Both branches hold their merge commits. The request failed after GitHub applied it: the step
+  warns and goes on.
+- One of them could not be read, or holds its merge commit while the other does not. The message
+  says what each one holds, to check by hand.
 
 The scratch branches are deleted when the step ends, whatever it did. One that could not be deleted
 is a warning in the log; a run cancelled in the few seconds they exist can leave them too. Nothing
@@ -101,7 +112,8 @@ does:
   that is, when it was published from this branch. See [Versions it refuses](#versions-it-refuses).
   release-publish then skips the release.
 - A conflict resolved by hand, then pushed, is not found again: the branch then holds the release
-  branch, and the next run goes on from there.
+  branch, and the next run goes on from there. The one case that takes a second merge by hand is in
+  [When a merge conflicts](#when-a-merge-conflicts).
 - A release that is on the base and not on develop, which a deploy stopped by a conflict left
   before the two merges were written together, gets the merge it lacks: only develop moves.
 
@@ -118,16 +130,20 @@ To resolve it, merge the release branch into the branch named, by hand, resolve 
 and run the step again. That is the release branch for a conflict on develop too: the base does not
 hold the release yet, so there is nothing else to merge from. The next run finds the release
 branch in the branch resolved by hand, with nothing left to conflict on. The API does not say which
-files conflict; the merge done by hand shows them. If the run after that conflicts on develop
-again, the conflict is with a commit the base has and develop lacks: merge the base into develop as
-well.
+files conflict; the merge done by hand shows them.
+
+A conflict on develop can also be with a commit the base has and develop lacks, a hotfix that never
+went back to develop. Merging the release branch into develop then shows no conflict, and the next
+run stops on develop again: merge the base into develop as well, resolve, push, and run the step
+again. The line for develop says both steps.
 
 The log carries this line, on one line:
 
 ```
 MERGE_CONFLICT: merging main into develop conflicted. Merge release/M26.test into develop by hand,
-resolve the conflict and push, then run this step again. Nothing was merged: main and develop are
-as they were.
+resolve the conflict and push, then run this step again. If develop already holds release/M26.test,
+the conflict is with a commit of main that develop lacks: merge main into develop as well. Nothing
+was merged: main and develop are as they were.
 ```
 
 and the `conflict` output names the branch. The [release
@@ -136,9 +152,10 @@ marker `MERGE_CONFLICT` at the start of an output line of the job log, every lin
 runner prefixes with a timestamp. The marker is printed from the script, not written in the
 workflow, so it is not in the step's echoed inputs and only appears when a merge did conflict.
 
-A branch that moved while the merges were being made fails the step without the marker, with
-neither branch written; running the step again is enough. So does a merge GitHub refuses for any
-other reason.
+A failure that is not a conflict has no marker and writes neither branch: a branch that received a
+commit while the merges were being made, an update a rule refuses, or a merge GitHub refuses for any
+other reason. The message says which, and whether running the step again is enough; see
+[Both merges or neither](#both-merges-or-neither).
 
 ## Versions it refuses
 
@@ -248,21 +265,22 @@ branch that only accepts pull requests refuses the update, with any token that i
 bypass list, and so does a rule that restricts who creates branches, for the scratch ones; a rule
 that requires signed commits is satisfied, since GitHub signs the merge commits it makes. GiveWP's
 rules are the reference shape: the branches are protected from deletion and non-fast-forward pushes,
-and `github.token` writes the merges. What `github.token` writes starts no workflow run. Another
-token does, so a workflow that runs on every pushed branch would run on the scratch branches for
-the seconds they exist; leave `release-merge/**` out of its branches then. The human gate is not the
-token: the caller puts the job in an environment with required reviewers, and
-the release branch reached this step after its review and QA approval. A repository whose rules
-still need another actor should pass a GitHub App installation token minted in the run rather than
-a personal access token. What the token needs for the tag is in
+and `github.token` writes the merges. It also writes a release that changes files under
+`.github/workflows/`: the scratch branches and the update take them. What `github.token` writes
+starts no workflow run. Another token does, so a workflow that runs on every pushed branch would
+run on the scratch branches for the seconds they exist; leave `release-merge/**` out of its
+branches then. The human gate is not the token: the caller puts the job in an environment with
+required reviewers, and the release branch reached this step after its review and QA approval. A
+repository whose rules still need another actor should pass a GitHub App installation token minted
+in the run rather than a personal access token. What the token needs for the tag is in
 [release-publish → The token](../release-publish/README.md#the-token).
 
 ## How it runs
 
 One [actions/github-script](https://github.com/actions/github-script) step runs
 [`release-merge.js`](./release-merge.js): the checks, the merges and the update that moves the two
-branches, all through github-script's Octokit. The inputs reach the script through environment variables, never interpolated into it, so
-a crafted value is data rather than part of the program.
+branches, all through github-script's Octokit. The inputs reach the script through environment
+variables, never interpolated into it, so a crafted value is data rather than part of the program.
 
 The tests, `node --test` from the repository root, run the action against a recorded client and
 assert the requests it sends and the ones it does not; no git and no network.

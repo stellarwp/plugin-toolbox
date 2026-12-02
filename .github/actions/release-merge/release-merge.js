@@ -435,7 +435,15 @@ async function mergeInto({ github, core, owner, repo, into, scratch, tip, head, 
     response = await github.rest.repos.merge({ owner, repo, base: scratch, head, commit_message: message })
   } catch (error) {
     if (isConflict(error)) {
-      const resolve = `Merge ${branch} into ${into} by hand, resolve the conflict and push, then run this step again.`
+      // The merge back takes the base, not the release branch, so it can also conflict with a
+      // commit that only the base has. Merging the release branch by hand shows no conflict then,
+      // and the next run stops on this line again: the second sentence is the way out.
+      const resolve =
+        `Merge ${branch} into ${into} by hand, resolve the conflict and push, then run this step again.` +
+        (label === branch
+          ? ''
+          : ` If ${into} already holds ${branch}, the conflict is with a commit of ${label} that ${into} lacks: ` +
+            `merge ${label} into ${into} as well.`)
 
       // core.info prints a plain line: the marker has to open an output line to count, see the README.
       core.setOutput('conflict', into)
@@ -455,12 +463,64 @@ async function mergeInto({ github, core, owner, repo, into, scratch, tip, head, 
   return { merged: true, sha: response.data.sha }
 }
 
-/** The mutation that moves several branches at once: GitHub applies every update or none. */
+/**
+ * The mutation that moves several branches at once: GitHub applies every update or none. The REST
+ * API moves one ref per request, so two requests could move the base and then be refused for
+ * develop, which is the state the scratch branches exist to avoid.
+ */
 const UPDATE_REFS = `mutation ($input: UpdateRefsInput!) {
   updateRefs(input: $input) {
     clientMutationId
   }
 }`
+
+/**
+ * What GitHub answered to a failed update, on one line.
+ *
+ * A refusal comes as GraphQL errors, which Octokit joins with a line break before each. A request
+ * that got no usable answer has a status and a message instead.
+ *
+ * @param {Error} error The Octokit error.
+ *
+ * @returns {string} The answer.
+ */
+function failureOf(error) {
+  if (Array.isArray(error?.errors)) {
+    return error.errors.map(({ message }) => String(message).replace(/\.+$/, '')).join('; ')
+  }
+
+  return `HTTP ${error?.status}: ${error?.message}`
+}
+
+/**
+ * Reads where the branches of a failed update are now.
+ *
+ * GitHub's answer does not say: a branch that moved gets the same "Something went wrong" as a
+ * failure on GitHub's side, and a request that got no answer may have been applied.
+ *
+ * @param {object}   options
+ * @param {object}   options.github The Octokit github-script supplies.
+ * @param {string}   options.owner  The repository owner.
+ * @param {string}   options.repo   The repository name.
+ * @param {object[]} options.moves  `{branch, from, to}` per branch.
+ *
+ * @returns {Promise<object[]>} Each move with `now`: the branch's tip, or null when it could not
+ *          be read.
+ */
+async function tipsAfter({ github, owner, repo, moves }) {
+  const tips = []
+  for (const move of moves) {
+    let now = null
+    try {
+      now = (await github.rest.repos.getBranch({ owner, repo, branch: move.branch })).data.commit.sha
+    } catch {
+      // Left as null: the message says the branch could not be read.
+    }
+    tips.push({ ...move, now })
+  }
+
+  return tips
+}
 
 /**
  * Moves the base and develop to their merge commits in one update, so the remote never holds one
@@ -470,19 +530,25 @@ const UPDATE_REFS = `mutation ($input: UpdateRefsInput!) {
  * is refused, and GitHub then moves none of them; the merge commit descends from the tip, so the
  * move is a fast-forward and never needs to be forced.
  *
+ * When the update fails, the branches are read again and the message says what they hold: a
+ * failure only states what was checked, and each case asks something different of the reader.
+ *
  * @param {object}   options
  * @param {object}   options.github    The Octokit github-script supplies.
+ * @param {object}   options.core      The @actions/core toolkit.
  * @param {string}   options.owner     The repository owner.
  * @param {string}   options.repo      The repository name.
  * @param {object[]} options.moves     `{branch, from, to}` per branch: the tip it was read at and
  *                                     the merge commit made on that tip.
  * @param {string}   options.unchanged What to close the message with: the branches that were not written.
  *
- * @throws {Error} When the repository cannot be read, or GitHub refuses the update.
+ * @throws {Error} When the repository cannot be read, a branch received a commit meanwhile, GitHub
+ *                 does not move the branches, or the update failed and what they hold cannot be confirmed.
  *
- * @returns {Promise<void>} Resolves once the branches are moved.
+ * @returns {Promise<void>} Resolves once the branches are moved, also when the request failed and
+ *          the branches hold their merge commits all the same.
  */
-async function moveBranches({ github, owner, repo, moves, unchanged }) {
+async function moveBranches({ github, core, owner, repo, moves, unchanged }) {
   let repositoryId
   try {
     repositoryId = (await github.rest.repos.get({ owner, repo })).data.node_id
@@ -491,17 +557,63 @@ async function moveBranches({ github, owner, repo, moves, unchanged }) {
   }
 
   const refUpdates = moves.map(({ branch, from, to }) => ({ name: `refs/heads/${branch}`, beforeOid: from, afterOid: to }))
+  let failure
   try {
     await github.graphql(UPDATE_REFS, { input: { repositoryId, refUpdates } })
+
+    return
   } catch (error) {
-    const names = moves.map(({ branch }) => branch)
+    failure = failureOf(error)
+  }
+
+  const names = moves.map(({ branch }) => branch)
+  const both = `${names.join(' and ')}${names.length > 1 ? ' together' : ''}`
+  const short = (sha) => sha.slice(0, 7)
+  const tips = await tipsAfter({ github, owner, repo, moves })
+
+  // The request failed and the update went through: a connection lost after GitHub applied it.
+  if (tips.every(({ now, to }) => now === to)) {
+    core.warning(
+      `Moving ${both} failed (${failure}), but the update was applied: ` +
+        `${names.length > 1 ? `${names.join(' and ')} hold their merge commits` : `${names[0]} holds its merge commit`}.`
+    )
+
+    return
+  }
+
+  // A branch that could not be read, or one at its merge commit while another is not.
+  if (tips.some(({ now, to }) => now === null || now === to)) {
+    const found = tips.map(({ branch, now, to }) => {
+      if (now === null) {
+        return `${branch} could not be read`
+      }
+
+      return now === to ? `${branch} holds its merge commit` : `${branch} is at ${short(now)}`
+    })
 
     throw new Error(
-      `GitHub refused to move ${names.join(' and ')}${names.length > 1 ? ' together' : ''}: ${error?.message}. ` +
-        `${unchanged} A branch that received a commit while the merges were being made is refused ` +
-        'this way. Run this step again.'
+      `Moving ${both} failed (${failure}), and what the branches hold now could not be confirmed: ` +
+        `${found.join(', ')}. Check them before running this step again.`
     )
   }
+
+  const moved = tips.filter(({ now, from }) => now !== from)
+  if (moved.length > 0) {
+    const which = moved
+      .map(({ branch, from, now }) => `${branch} (at ${short(now)}, the merge was made on ${short(from)})`)
+      .join(' and ')
+
+    throw new Error(
+      `${which} received a commit while the merges were being made, so GitHub moved ` +
+        `${names.length > 1 ? 'neither branch' : 'nothing'} (${failure}). Nothing was merged. Run this step again.`
+    )
+  }
+
+  throw new Error(
+    `GitHub did not move ${both}: ${failure}. ${unchanged} No commit reached ` +
+      `${names.length > 1 ? 'them' : 'it'} while the merges were being made: when the answer names a rule or a ` +
+      'permission, change that before running this step again.'
+  )
 }
 
 /**
@@ -587,7 +699,8 @@ async function runMerge({ github, core, env }) {
   }
 
   // Until the move at the end, the only branches written are the scratch ones, named after the
-  // run so that no two runs share one. Every failure from here on closes with this sentence.
+  // run so that no two runs share one. A failure from here on that found the base and develop where
+  // they were closes with this sentence.
   const unchanged = `Nothing was merged: ${develop === null ? `${base} is as it was` : `${base} and ${develop} are as they were`}.`
   const scratchPrefix = `release-merge/${env.GITHUB_RUN_ID}-${env.GITHUB_RUN_ATTEMPT}`
   const scratch = []
@@ -630,7 +743,7 @@ async function runMerge({ github, core, env }) {
           `${base} already had ${branch} and has moved on since: its tip ${baseTip} is not the commit that merged ` +
             `${branch}, so a build from it would publish other changes under ${version}. There is nothing left ` +
             `to merge for ${version}; finish it by hand at the commit that merged ${branch} into ${base}, or ` +
-            'release another version. Nothing was merged.'
+            `release another version. ${unchanged}`
         )
       }
     }
@@ -658,7 +771,7 @@ async function runMerge({ github, core, env }) {
     // Both merges exist: the branches move to them now, together. A retry that found a merge done
     // has nothing to move for that branch.
     if (moves.length > 0) {
-      await moveBranches({ github, owner, repo, moves, unchanged })
+      await moveBranches({ github, core, owner, repo, moves, unchanged })
     }
   } finally {
     // After the move, not before: until then the scratch branches are what keeps the merge commits.
