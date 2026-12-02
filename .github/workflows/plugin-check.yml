@@ -541,12 +541,16 @@ jobs:
       # setting to it. wp-env merges .wp-env.override.json from the same folder over that file, and
       # the action does not touch it. WP_MAX_MEMORY_LIMIT is the limit WordPress applies to WP-CLI
       # commands that load the admin side, which WP-CLI 3 does. The value is checked first, so only a
-      # size reaches the JSON.
+      # size reaches the JSON. The step always runs: with no input it removes the file, so a runner
+      # that keeps its workspace between runs does not carry an earlier run's limit over.
       - name: Set the memory limit
-        if: ${{ inputs.memory-limit != '' }}
         env:
           MEMORY_LIMIT: ${{ inputs.memory-limit }}
         run: |
+          if [ -z "$MEMORY_LIMIT" ]; then
+            rm -f .wp-env.override.json
+            exit 0
+          fi
           if ! [[ "$MEMORY_LIMIT" =~ ^(-1|[0-9]+[KMG])$ ]]; then
             echo "::error title=Plugin Check::memory-limit must be a size such as 512M or 1G, or -1: $MEMORY_LIMIT"
             exit 1
