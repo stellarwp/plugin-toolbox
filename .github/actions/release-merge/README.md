@@ -144,8 +144,9 @@ hotfix cut from the base and for a release cut from develop. The API does not sa
 conflict; the merge done by hand shows them.
 
 The merge into the base can be a merge commit or a fast-forward. A fast-forward is what git does
-for a hotfix branch that is directly ahead of the base. A squash or a rebase does not put the
-commits of the release branch on the base, so the next run would merge the branch again.
+when the release branch already contains the base: a hotfix cut from the base, or a release cut
+from a develop that the base was merged back into. A squash or a rebase does not put the commits
+of the release branch on the base, so the next run would merge the branch again.
 
 If step 2 merged the release branch into develop, not the base, the next run merges the base into
 develop itself.

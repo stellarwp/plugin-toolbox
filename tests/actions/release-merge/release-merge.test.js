@@ -718,9 +718,9 @@ describe('release-merge', () => {
     })
 
     it('goes on with an unpublished retry whose base was fast-forwarded to the release branch', async (t) => {
-      // What a merge by hand leaves for a hotfix cut from main: git moves main to the branch's tip
-      // with no merge commit. That tip holds nothing but the release, so the retry builds it, and
-      // no commit is read to look for a merge.
+      // What a merge by hand leaves when the branch already contains main, as a hotfix cut from
+      // main does: git moves main to the branch's tip with no merge commit. That tip holds nothing
+      // but the release, so the retry builds it, and no commit is read to look for a merge.
       const tip = TIP['release/M26.test']
       const { github, requests } = await octokitFor(
         repositoryWith({

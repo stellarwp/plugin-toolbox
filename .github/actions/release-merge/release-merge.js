@@ -802,8 +802,9 @@ async function runMerge({ github, core, env }) {
     // moving on changes nothing; when it is not, the tip has to be the commit that merged the branch.
     //
     // A base that was fast-forwarded to the release branch has no merge commit: its tip is the
-    // branch's tip. That is what a merge by hand leaves for a hotfix cut from the base, and that tip
-    // holds nothing but the release, so the retry builds it.
+    // branch's tip. A merge by hand leaves that when the branch already contains the base, as a
+    // hotfix cut from the base does, and a release cut from a develop that the base was merged back
+    // into. That tip holds nothing but the release, so the retry builds it.
     baseSha = baseMerge.sha
     if (!mergedBase) {
       if (tagged) {
