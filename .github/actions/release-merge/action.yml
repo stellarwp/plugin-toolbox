@@ -4,9 +4,9 @@
 # publishing the GitHub release is the release-publish action's, at the commit this one leaves on the
 # base (`base-sha`).
 #
-# The two merges are written together or not at all: each is made on a temporary branch, and the
-# base and develop then move to their merge commits in one update. A conflict in either merge
-# leaves both branches as they were.
+# The action writes the two merges together or not at all. It makes each merge on a temporary
+# branch, then moves the base and develop to their merge commits in one update. A conflict in
+# either merge leaves both branches as they were.
 #
 # The checks and the merges live in release-merge.js, run by actions/github-script, so there is no
 # dependency to install and nothing to build. Everything goes through the GitHub API: the branch,
@@ -54,10 +54,10 @@ inputs:
   token:
     description: >-
       Token the merges are made with, and the branch, tag, release and file reads. It needs
-      `contents: write` on the repository, so the job needs that permission too, and it has to be
-      allowed to create and delete the temporary branches under `release-merge/`. GitHub makes the
-      merge commits under its identity and signs them. It only ever reaches github-script's client,
-      never git or the log.
+      `contents: write` on the repository, so the job needs that permission too. The repository's
+      rules also have to let it create and delete the temporary branches under `release-merge/`.
+      GitHub makes the merge commits under its identity and signs them. It only ever reaches
+      github-script's client, never git or the log.
     required: false
     default: ${{ github.token }}
 

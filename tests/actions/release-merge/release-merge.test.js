@@ -51,13 +51,13 @@ const TIP = {
   develop: 'cccccccccccccccccccccccccccccccccccccccc',
 }
 
-/** The temporary branches of run 77, first attempt: where each merge is tried before a branch moves. */
+/** The temporary branches of run 77, first attempt. Each merge is made on one of them before a branch moves. */
 const TEMP = {
   main: 'release-merge/77-1/main',
   develop: 'release-merge/77-1/develop',
 }
 
-/** The repository's node ID, which the mutation that moves the branches is addressed with. */
+/** The repository's node ID. The mutation that moves the branches takes it to name the repository. */
 const REPOSITORY_ID = 'R_kgDOplugin'
 
 /** The merge commits GitHub answers with: the release on main, then main on develop. */
@@ -169,9 +169,14 @@ function merges(responses) {
 }
 
 /**
- * What the mutation that moves the branches answers, as GitHub sent each one to a real update: done,
- * a branch that is no longer at the tip it was read at, a base that only takes pull requests, and a
- * request that got no usable answer. The second names neither the branch nor the reason.
+ * The answers to the mutation that moves the branches. The first three are what GitHub sent to real
+ * updates:
+ *
+ * - `done`: the update was applied.
+ * - `moved`: a branch is no longer at the tip that it was read at. GitHub names neither the branch
+ *   nor the reason.
+ * - `protected`: the base only takes pull requests.
+ * - `unanswered`: the request got no usable answer.
  */
 const MOVE = {
   done: { body: { data: { updateRefs: { clientMutationId: null } } } },
@@ -202,11 +207,12 @@ const MOVE = {
 }
 
 /**
- * Makes a branch answer differently from its second read on: what the action finds when it reads
- * the branches again after an update that failed.
+ * Makes a branch answer differently from its second read on. The second read is the one that the
+ * action makes after a failed update.
  *
  * @param {object[]} rules The rules, with one per branch as `branches` builds them.
- * @param {object}   later Branch name to the tip it is at by then, or to a whole response.
+ * @param {object}   later Maps a branch name to the tip that the second read returns, or to a whole
+ *                         response.
  *
  * @returns {object[]} The rules, with those branches answering their first read as before.
  */
@@ -224,11 +230,11 @@ function readAgain(rules, later) {
 }
 
 /**
- * The rule under which a commit already holds another: what the action asks before it makes a
- * temporary branch, and what a retry after a late failure finds for the base and for develop.
+ * The rule that answers that one commit already holds another. The action asks this before it makes
+ * a temporary branch, and a retry after a late failure gets this answer for the base and for develop.
  *
  * @param {string} tip  The commit asked about: the tip of the base or of develop.
- * @param {string} head What it holds; the release branch's tip when left out.
+ * @param {string} head The commit that `tip` holds. Defaults to the release branch's tip.
  *
  * @returns {object} The rule.
  */
@@ -300,7 +306,7 @@ function mergesAsked(requests) {
 }
 
 /**
- * The branches each request to move them named, in order: one entry per mutation sent.
+ * The branch updates in each mutation that was sent, in order: one entry per mutation.
  *
  * @param {object[]} requests The requests recordingFetch recorded.
  *
@@ -328,7 +334,7 @@ function written(requests) {
   return requested(requests.filter((request) => request.method !== 'GET'))
 }
 
-/** The writes of a run that tried both merges and moved nothing: the temporary branches come and go. */
+/** The writes of a run that made both merges and moved nothing: it creates the temporary branches, then deletes them. */
 const TEMP_ONLY = [
   `POST ${API.refs}`,
   `POST ${API.merges}`,
@@ -480,8 +486,8 @@ describe('release-merge', () => {
         `GET ${API.file('.puprc')}`,
         `GET ${API.file('plugin.php')}`,
         `GET ${API.file('readme.txt')}`,
-        // Main is asked whether it already holds the release branch. Develop is not asked about the
-        // commit made for main a moment later: no branch holds that one yet.
+        // The action asks GitHub whether main already holds the release branch. It does not ask
+        // whether develop holds the commit just made for main: no branch holds that commit yet.
         `GET ${API.compare(TIP.main)}`,
         // Each merge is made on a temporary branch at the tip that was read: nothing reaches main or
         // develop until both merges exist.
@@ -491,7 +497,8 @@ describe('release-merge', () => {
         `POST ${API.merges}`,
         `GET ${API.repository}`,
         `POST ${API.graphql}`,
-        // The temporary branches go last, so the merge commits are reachable when the branches move.
+        // The temporary branches are deleted last, so the merge commits are still on a branch when
+        // main and develop move.
         `DELETE ${API.ref(TEMP.main)}`,
         `DELETE ${API.ref(TEMP.develop)}`,
       ])
@@ -504,13 +511,14 @@ describe('release-merge', () => {
       )
       assert.deepStrictEqual(mergesAsked(requests), [
         // The tip the version check read, not the branch by name: what was checked is what is merged.
-        // The message names main, the branch the commit is for, not the temporary branch.
+        // The message names main, the branch that the commit is for, not the temporary branch.
         { base: TEMP.main, head: TIP['release/M26.test'], commit_message: 'Merge release/M26.test into main' },
         // The commit just made for main, not main by name: develop gets exactly what is released.
         { base: TEMP.develop, head: MERGED.main, commit_message: 'Merge main back into develop (release/M26.test)' },
       ])
-      // One mutation for both branches, each from the tip the merge was made on to its merge commit:
-      // GitHub moves both or neither, and a branch that is no longer at that tip is refused.
+      // One mutation moves both branches, each from the tip that its merge was made on to its merge
+      // commit. GitHub moves both or neither, and refuses the update when a branch is no longer at
+      // that tip.
       assert.deepStrictEqual(movesAsked(requests), [
         [
           { name: 'refs/heads/main', beforeOid: TIP.main, afterOid: MERGED.main },
@@ -638,7 +646,8 @@ describe('release-merge', () => {
             { method: 'GET', path: API.tag, body: { ref: 'refs/tags/4.17.0', object: { sha: MERGED.main, type: 'commit' } } },
             PUBLISHED[1],
           ],
-          // One answer for two questions: the tag contains the branch, and so does main, at the same commit.
+          // The tag and main are at the same commit, so one rule answers two questions: the tag
+          // contains the branch, and main does too.
           extra: [holds(MERGED.main), holds(TIP.develop, MERGED.main)],
         }).map((rule) => (rule.path === API.branch('main') ? { ...rule, body: { name: 'main', commit: { sha: MERGED.main } } } : rule))
       )
@@ -653,7 +662,7 @@ describe('release-merge', () => {
       // published. Nothing else is read about main's tip.
       assert.strictEqual(outputs()['base-sha'], MERGED.main)
       assert.ok(!requested(requests).some((line) => line.startsWith(`GET ${API.commit('')}`)), requested(requests).join('\n'))
-      // Develop is asked about that commit, which it already has.
+      // The action asks whether develop holds that commit, and develop does.
       assert.ok(requested(requests).includes(`GET ${API.compare(TIP.develop, MERGED.main)}`), requested(requests).join('\n'))
       // Neither branch has anything to receive: no temporary branch is made, no merge is asked for
       // and nothing is moved. The run only reads.
@@ -661,8 +670,8 @@ describe('release-merge', () => {
     })
 
     it('moves only develop on a retry that finds the release on the base and not yet on develop', async (t) => {
-      // What a deploy stopped by a develop conflict left before the two merges were written
-      // together: the release on main, published or not, and develop without it.
+      // The state that an earlier version of the action left after a conflict on develop: the
+      // release is on main, published or not, and develop does not have it.
       const { github, requests } = await octokitFor(
         repositoryWith({
           merges: [MERGE.develop],
@@ -696,8 +705,9 @@ describe('release-merge', () => {
 
       await runMerge({ github, core, env: mergeEnv() })
 
-      // The tip that was read is the one checked, once main is found to hold the branch and before
-      // develop is asked about that same commit; main is not read again, and no version file at the base.
+      // The action finds that main holds the branch, checks that the tip it read is the commit that
+      // merged the branch, then asks about develop. It does not read main again, and it reads no
+      // version file at the base.
       assert.deepStrictEqual(requested(requests).slice(-3), [
         `GET ${API.compare(MERGED.main)}`,
         `GET ${API.commit(MERGED.main)}`,
@@ -729,16 +739,17 @@ describe('release-merge', () => {
           `parents ${parents.length}`
         )
 
-        // Refused before develop is asked about, with nothing written and no output set.
+        // The run is refused before the action asks about develop. Nothing is written and no
+        // output is set.
         assert.deepStrictEqual(written(requests), [])
         assert.deepStrictEqual(outputs(), {})
       }
     })
 
-    it('reads a merge GitHub answers as already merged as nothing to merge, and deletes the temporary branch', async (t) => {
-      // The comparison said main lacks the branch and the merge endpoint then answers 204, its
-      // answer for a base that already contains the head. The two agree in practice; if they ever
-      // do not, the 204 is not read as a merge commit.
+    it('treats a 204 from the merge endpoint as nothing to merge, and deletes the temporary branch', async (t) => {
+      // The comparison said that main lacks the branch, and the merge endpoint then answers 204,
+      // which means that the base already contains the head. The two answers agree in practice. If
+      // they ever disagree, the action must not read the 204 as a merge commit.
       const other = '8888888888888888888888888888888888888888'
       const { github, requests } = await octokitFor(
         repositoryWith({
@@ -840,7 +851,7 @@ describe('release-merge', () => {
       // The release branch itself is what was merged, so there is no other branch to merge by hand.
       assert.doesNotMatch(logged(), /already holds/)
       assert.strictEqual(outputs().conflict, 'main')
-      // Develop was never tried, and the one temporary branch is gone.
+      // The merge into develop was never tried, and the one temporary branch was deleted.
       assert.deepStrictEqual(written(requests), [`POST ${API.refs}`, `POST ${API.merges}`, `DELETE ${API.ref(TEMP.main)}`])
     })
 
@@ -853,15 +864,15 @@ describe('release-merge', () => {
         /main into develop stopped on a conflict\. Merge release\/M26\.test into develop by hand, resolve the conflict and push, then run this step again\. If develop already holds release\/M26\.test, the conflict is with a commit of main that develop lacks: merge main into develop as well\. Nothing was merged: main and develop are as they were\./
       )
 
-      // The merge back can conflict with a commit only main has. Merging the release branch by hand
-      // shows no conflict then, so the line also says what to do when that was already done.
+      // The merge into develop can conflict with a commit that only main has. In that case, merging
+      // the release branch by hand shows no conflict, so the line also says what to do next.
       assert.match(
         logged(),
         /^MERGE_CONFLICT: merging main into develop conflicted\. Merge release\/M26\.test into develop by hand, resolve the conflict and push, then run this step again\. If develop already holds release\/M26\.test, the conflict is with a commit of main that develop lacks: merge main into develop as well\. Nothing was merged: main and develop are as they were\.$/m
       )
       assert.strictEqual(outputs().conflict, 'develop')
-      // The merge for main was made, on its temporary branch only: main is never asked to move, so
-      // the release is not on it while develop waits for a person.
+      // The merge for main was made on its temporary branch only. The action never asks GitHub to
+      // move main, so main does not hold the release while develop waits for a person.
       assert.deepStrictEqual(written(requests), TEMP_ONLY)
       assert.deepStrictEqual(movesAsked(requests), [])
       assert.ok(!requested(requests).includes(`GET ${API.repository}`), requested(requests).join('\n'))
@@ -891,8 +902,8 @@ describe('release-merge', () => {
 
     it('fails with neither branch moved, naming the branch that received a commit, and says to run again', async (t) => {
       // A commit reached main after its tip was read. The merge commit was made on the old tip, so
-      // GitHub refuses the update, and with it the one for develop. Its answer names no branch and
-      // no reason, so the action reads the two again to say which one moved.
+      // GitHub refuses the update for main, and the update for develop with it. GitHub's answer
+      // names no branch and no reason, so the action reads both branches again to say which one moved.
       const later = '9999999999999999999999999999999999999999'
       const { github, requests } = await octokitFor(
         readAgain(
@@ -927,8 +938,8 @@ describe('release-merge', () => {
     })
 
     it('says to change the rule, not to run again, when GitHub does not move the branches and neither received a commit', async (t) => {
-      // A base that only takes pull requests: the merges are made on the temporary branches, and the
-      // update is where the rule answers. Running the step again would get the same answer.
+      // The base only takes pull requests. The merges are made on the temporary branches, so the
+      // rule refuses the update, not the merges. Running the step again would get the same answer.
       const { github, requests } = await octokitFor(repositoryWith({ move: MOVE.protected }))
       const { core, outputs, logged } = await coreWithOutputs(t)
 
@@ -943,8 +954,8 @@ describe('release-merge', () => {
     })
 
     it('goes on with a warning when the request for the update failed and the branches hold their merge commits', async (t) => {
-      // The connection dropped after GitHub applied the update. Read again, both branches are at
-      // their merge commits: the release is merged, and the caller builds it.
+      // The connection dropped after GitHub applied the update. The action reads both branches
+      // again and finds them at their merge commits: the release is merged, and the caller builds it.
       const { github, requests } = await octokitFor(
         readAgain(repositoryWith({ move: MOVE.unanswered }), { main: MERGED.main, develop: MERGED.develop })
       )
@@ -962,11 +973,12 @@ describe('release-merge', () => {
       assert.deepStrictEqual(written(requests).slice(-2), [`DELETE ${API.ref(TEMP.main)}`, `DELETE ${API.ref(TEMP.develop)}`])
     })
 
-    it('takes the update as applied when the branch holds its merge commit under a commit it received since', async (t) => {
+    it('takes the update as applied when the branch received a commit on top of its merge commit', async (t) => {
       // The update moved main to its merge commit, the answer was lost, and a commit reached main
-      // before it was read again. Its tip is neither the old one nor the merge commit, and it
-      // descends from the merge commit: the release is on main. "Nothing was merged" would be false,
-      // and a retry would find main moved on and ask for the release to be finished by hand.
+      // before the action read it again. Main's tip is neither the old tip nor the merge commit, and
+      // it descends from the merge commit: the release is on main. "Nothing was merged" would be
+      // false. A retry would then find that main moved on, and ask a person to finish the release
+      // by hand.
       const later = '9999999999999999999999999999999999999999'
       const { github, requests } = await octokitFor(
         readAgain(
@@ -984,7 +996,8 @@ describe('release-merge', () => {
       await runMerge({ github, core, env: mergeEnv({ INPUT_DEVELOP_BRANCH: '' }) })
 
       assert.match(logged(), /::warning::Moving main failed \(HTTP 502: Server Error\), but the update was applied: main holds its merge commit\./)
-      // The merge commit, not main's tip: what the caller builds is the release, without the later commit.
+      // base-sha is the merge commit, not main's tip: the caller builds the release without the
+      // later commit.
       assert.strictEqual(outputs()['base-sha'], MERGED.main)
       assert.deepStrictEqual(requested(requests).slice(-4), [
         `POST ${API.graphql}`,
@@ -1012,8 +1025,9 @@ describe('release-merge', () => {
     })
 
     it('does not say nothing was merged when a moved branch cannot be compared with its merge commit', async (t) => {
-      // No answer to the update, main is at another commit, and the comparison that would tell
-      // whether that commit holds the merge commit fails. Either can be true.
+      // The update got no answer, and main is at another commit. The comparison that would tell
+      // whether that commit holds the merge commit fails, so the update may or may not have been
+      // applied.
       const later = '9999999999999999999999999999999999999999'
       const { github } = await octokitFor(
         readAgain(
@@ -1054,8 +1068,9 @@ describe('release-merge', () => {
     })
 
     it('says what each branch holds, and not that nothing was merged, when a failed update cannot be confirmed', async (t) => {
-      // No answer to the update, and develop cannot be read afterwards: main holds the release and
-      // nobody knows about develop. The message must not claim either way.
+      // The update got no answer, and develop cannot be read afterwards. Main holds the release,
+      // and the state of develop is unknown. The message must not say that the release was merged,
+      // nor that it was not.
       const { github } = await octokitFor(
         readAgain(repositoryWith({ move: MOVE.unanswered }), { main: MERGED.main, develop: { status: 500, body: { message: 'boom' } } })
       )
@@ -1084,15 +1099,15 @@ describe('release-merge', () => {
         /Reading stellarwp\/plugin failed \(HTTP 500\): boom\. Nothing was merged: main and develop are as they were\./
       )
 
-      // Both merges were made, on the temporary branches only: no update is asked for.
+      // Both merges were made on the temporary branches only, and no update is asked for.
       assert.deepStrictEqual(written(requests), TEMP_ONLY)
       assert.deepStrictEqual(movesAsked(requests), [])
       assert.deepStrictEqual(outputs(), {})
     })
 
-    it('fails before any merge when the temporary branch cannot be created, naming the token, the rules and a branch in the way', async (t) => {
-      // What GitHub answers when a ruleset restricts who creates branches, and also when a branch
-      // named release-merge is in the way: the same words for both, so the message gives both causes.
+    it('fails before any merge when the temporary branch cannot be created, naming the token, the rules and a branch named release-merge', async (t) => {
+      // GitHub gives this answer when a ruleset restricts who creates branches, and also when the
+      // repository has a branch named release-merge. The message gives both causes.
       const { github, requests } = await octokitFor(
         repositoryWith({ tempBranch: { status: 422, body: { message: 'Reference update failed' } } })
       )
@@ -1109,8 +1124,9 @@ describe('release-merge', () => {
     })
 
     it('says to delete the branch, not to change the token, when a temporary branch of that name already exists', async (t) => {
-      // A branch another run of this step left behind under the same run and attempt. The second
-      // one is refused here, so the first, which holds the merge commit for main by then, is deleted.
+      // Another run of this step left a branch with the same run id and attempt. Here GitHub refuses
+      // the second temporary branch. The first one holds the merge commit for main by then, and the
+      // action deletes it.
       const { github, requests } = await octokitFor(
         repositoryWith({
           tempBranch: { responses: [{ status: 201, body: {} }, { status: 422, body: { message: 'Reference already exists' } }] },
