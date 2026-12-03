@@ -105,10 +105,11 @@ job has as it was. Check out `base-sha` after it for the steps that build the re
 Every step is safe to run again after a late failure, which is what a retry from a release tool
 does:
 
-- A branch that already holds the other merges as nothing to merge: GitHub answers that the base
-  already contains the head, and nothing is written. What the caller then builds and publishes is
-  the commit the tag points at, or the base's tip when there is no tag yet, which has to be the
-  commit that merged the branch; see [Versions it refuses](#versions-it-refuses).
+- A branch that already holds the other has nothing to merge. The action asks GitHub that before it
+  makes the scratch branch, so a run that finds both branches that way writes nothing: no scratch
+  branch, no merge, no update. What the caller then builds and publishes is the commit the tag
+  points at, or the base's tip when there is no tag yet, which has to be the commit that merged
+  the branch; see [Versions it refuses](#versions-it-refuses).
 - A version already published counts as a retry only when its tag contains the release branch,
   that is, when it was published from this branch. See [Versions it refuses](#versions-it-refuses).
   release-publish then skips the release.

@@ -12,7 +12,7 @@
  * writes no checkout, so a test runs it against a recorded client and asserts the requests.
  *
  * Every step is safe to run again after a late failure: a branch that already holds the release
- * merges as a no-op.
+ * has nothing to merge, and a run that finds both that way writes nothing, scratch branches included.
  */
 
 const { validateVersion: validateReleaseVersion } = require('../../lib/versions.js')
@@ -289,7 +289,8 @@ async function assertBranchHoldsVersion({ github, owner, repo, branch, ref, vers
 }
 
 /**
- * Whether a commit contains a branch: the tag of a published version, against the release branch.
+ * Whether a commit contains a branch: the tag of a published version against the release branch,
+ * and the tip of the base or of develop against what is about to be merged into it.
  *
  * @param {object} options
  * @param {object} options.github The Octokit github-script supplies.
@@ -415,10 +416,10 @@ async function deleteScratch({ github, core, owner, repo, names }) {
  * Makes one merge commit, on a scratch branch at the tip of the branch the commit is for. That
  * branch is not written here: moveBranches moves it to the commit once every merge is made.
  *
- * GitHub makes the merge commit under the token's identity and signs it. A tip that already holds
- * the head answers 204 and nothing is written, which is what a retry after a late failure finds. A
- * conflict prints the MERGE_CONFLICT marker on a line of its own, where the release dashboard looks
- * for it, and fails.
+ * GitHub makes the merge commit under the token's identity and signs it. A conflict prints the
+ * MERGE_CONFLICT marker on a line of its own, where the release dashboard looks for it, and fails.
+ * A tip that already holds the head is found before this, by runMerge, so no scratch branch is made
+ * for it; the 204 the endpoint answers in that case is read the same way all the same.
  *
  * @param {object} options
  * @param {object} options.github    The Octokit github-script supplies.
@@ -717,12 +718,21 @@ async function runMerge({ github, core, env }) {
   const unchanged = `Nothing was merged: ${develop === null ? `${base} is as it was` : `${base} and ${develop} are as they were`}.`
   const scratchPrefix = `release-merge/${env.GITHUB_RUN_ID}-${env.GITHUB_RUN_ATTEMPT}`
   const scratch = []
-  const mergeOnScratch = async ({ into, tip, ...merge }) => {
+  const mergeOnScratch = async ({ into, tip, head, label, made = false, ...merge }) => {
+    // A tip that already holds the head has nothing to merge, which is what a retry after a late
+    // failure finds for both branches. Asked before the scratch branch is created, so that run
+    // writes nothing at all. A head this run has just made is on no branch yet: nothing to ask.
+    if (!made && (await commitContainsBranch({ github, owner, repo, branch: label, ref: head, sha: tip }))) {
+      core.info(`${into} already has ${label}: nothing to merge.`)
+
+      return { merged: false, sha: tip }
+    }
+
     const name = `${scratchPrefix}/${into}`
     await createScratch({ github, owner, repo, name, sha: tip, unchanged })
     scratch.push(name)
 
-    return mergeInto({ github, core, owner, repo, into, scratch: name, tip, branch, unchanged, ...merge })
+    return mergeInto({ github, core, owner, repo, into, scratch: name, tip, head, label, branch, unchanged, ...merge })
   }
 
   let mergedBase
@@ -774,6 +784,7 @@ async function runMerge({ github, core, env }) {
         head: baseSha,
         message: `Merge ${base} back into ${develop} (${branch})`,
         label: base,
+        made: mergedBase,
       })
       mergedDevelop = onDevelop.merged
       if (mergedDevelop) {

@@ -224,8 +224,21 @@ function readAgain(rules, later) {
 }
 
 /**
- * The rules of the common case: no tag, three branches, a prepared release branch, both merges made
- * on their scratch branches, and the two branches moved together.
+ * The rule under which a commit already holds another: what the action asks before it makes a
+ * scratch branch, and what a retry after a late failure finds for the base and for develop.
+ *
+ * @param {string} tip  The commit asked about: the tip of the base or of develop.
+ * @param {string} head What it holds; the release branch's tip when left out.
+ *
+ * @returns {object} The rule.
+ */
+function holds(tip, head = TIP['release/M26.test']) {
+  return { method: 'GET', path: API.compare(tip, head), body: { status: 'ahead' } }
+}
+
+/**
+ * The rules of the common case: no tag, three branches, a prepared release branch that main does
+ * not hold yet, both merges made on their scratch branches, and the two branches moved together.
  *
  * @param {object}   options
  * @param {object[]} options.tag      Rules for the tag and release reads; none for an untagged version.
@@ -253,6 +266,7 @@ function repositoryWith({
     ...tag,
     ...branches(names),
     ...files(contents),
+    { method: 'GET', path: API.compare(TIP.main), body: { status: 'diverged' } },
     merges(answers),
     { method: 'POST', path: API.refs, ...scratch },
     { method: 'DELETE', path: API.ref(SCRATCH.main), ...cleanup },
@@ -466,6 +480,9 @@ describe('release-merge', () => {
         `GET ${API.file('.puprc')}`,
         `GET ${API.file('plugin.php')}`,
         `GET ${API.file('readme.txt')}`,
+        // Main is asked whether it already holds the release branch. Develop is not asked about the
+        // commit made for main a moment later: no branch holds that one yet.
+        `GET ${API.compare(TIP.main)}`,
         // Each merge is made on a scratch branch at the tip that was read: nothing reaches main or
         // develop until both merges exist.
         `POST ${API.refs}`,
@@ -554,6 +571,7 @@ describe('release-merge', () => {
           `GET ${API.file('plugin.php', tip)}`,
           `GET ${API.file('readme.txt', tip)}`,
           `GET ${API.compare(TAG_COMMIT, tip)}`,
+          `GET ${API.compare(TIP.main, tip)}`,
         ],
         'every read names the tip, never the branch'
       )
@@ -611,7 +629,7 @@ describe('release-merge', () => {
       assert.match(summary(), /^- \*\*Release 4\.17\.0:\*\* merged \[release\/M26\.test\]\(.*\) into \[main\]\(.*\), no develop branch to merge back into\.$/m)
     })
 
-    it('does nothing on a retry after a late failure: both merges answer already merged', async (t) => {
+    it('writes nothing on a retry after a late failure: both branches already hold the release', async (t) => {
       // The publish step tagged the first run's merge commit, so the retry finds the tag with its
       // release, and main's tip is that commit.
       const { github, requests } = await octokitFor(
@@ -620,15 +638,14 @@ describe('release-merge', () => {
             { method: 'GET', path: API.tag, body: { ref: 'refs/tags/4.17.0', object: { sha: MERGED.main, type: 'commit' } } },
             PUBLISHED[1],
           ],
-          merges: [MERGE.done, MERGE.done],
-          extra: [{ method: 'GET', path: API.compare(MERGED.main), body: { status: 'ahead' } }],
+          // One answer for two questions: the tag contains the branch, and so does main, at the same commit.
+          extra: [holds(MERGED.main), holds(TIP.develop, MERGED.main)],
         }).map((rule) => (rule.path === API.branch('main') ? { ...rule, body: { name: 'main', commit: { sha: MERGED.main } } } : rule))
       )
       const { core, outputs, logged } = await coreWithOutputs(t)
 
       await runMerge({ github, core, env: mergeEnv() })
 
-      assert.strictEqual(mergesAsked(requests).length, 2)
       assert.match(logged(), /main already has release\/M26\.test: nothing to merge/)
       assert.match(logged(), /develop already has main: nothing to merge/)
       assert.strictEqual(outputs().conflict, '')
@@ -636,10 +653,11 @@ describe('release-merge', () => {
       // published. Nothing else is read about main's tip.
       assert.strictEqual(outputs()['base-sha'], MERGED.main)
       assert.ok(!requested(requests).some((line) => line.startsWith(`GET ${API.commit('')}`)), requested(requests).join('\n'))
-      // The second merge still asks for that commit, which develop already has.
-      assert.strictEqual(mergesAsked(requests)[1].head, MERGED.main)
-      // Neither branch has anything to receive, so nothing is moved: the scratch branches come and go.
-      assert.deepStrictEqual(written(requests), SCRATCH_ONLY)
+      // Develop is asked about that commit, which it already has.
+      assert.ok(requested(requests).includes(`GET ${API.compare(TIP.develop, MERGED.main)}`), requested(requests).join('\n'))
+      // Neither branch has anything to receive: no scratch branch is made, no merge is asked for
+      // and nothing is moved. The run only reads.
+      assert.deepStrictEqual(written(requests), [])
     })
 
     it('moves only develop on a retry that finds the release on the base and not yet on develop', async (t) => {
@@ -647,8 +665,12 @@ describe('release-merge', () => {
       // together: the release on main, published or not, and develop without it.
       const { github, requests } = await octokitFor(
         repositoryWith({
-          merges: [MERGE.done, MERGE.develop],
-          extra: [commit(MERGED.main, [TIP.main, TIP['release/M26.test']])],
+          merges: [MERGE.develop],
+          extra: [
+            holds(MERGED.main),
+            commit(MERGED.main, [TIP.main, TIP['release/M26.test']]),
+            { method: 'GET', path: API.compare(TIP.develop, MERGED.main), body: { status: 'diverged' } },
+          ],
         }).map((rule) => (rule.path === API.branch('main') ? { ...rule, body: { name: 'main', commit: { sha: MERGED.main } } } : rule))
       )
       const { core, outputs, summary } = await coreWithOutputs(t)
@@ -656,6 +678,8 @@ describe('release-merge', () => {
       await runMerge({ github, core, env: mergeEnv() })
 
       assert.deepStrictEqual(movesAsked(requests), [[{ name: 'refs/heads/develop', beforeOid: TIP.develop, afterOid: MERGED.develop }]])
+      // One scratch branch, for the one merge there is to make.
+      assert.deepStrictEqual(written(requests), [`POST ${API.refs}`, `POST ${API.merges}`, `POST ${API.graphql}`, `DELETE ${API.ref(SCRATCH.develop)}`])
       assert.strictEqual(outputs()['base-sha'], MERGED.main)
       assert.match(summary(), /\[main\]\(.*\) already had \[release\/M26\.test\]\(.*\), merged \[main\]\(.*\) into \[develop\]\(.*\)\.$/m)
     })
@@ -665,27 +689,22 @@ describe('release-merge', () => {
       // first run's merge commit, whose second parent is the branch's tip: the retry publishes it.
       const { github, requests } = await octokitFor(
         repositoryWith({
-          merges: [MERGE.done, MERGE.done],
-          extra: [commit(MERGED.main, [TIP.main, TIP['release/M26.test']])],
+          extra: [holds(MERGED.main), commit(MERGED.main, [TIP.main, TIP['release/M26.test']]), holds(TIP.develop, MERGED.main)],
         }).map((rule) => (rule.path === API.branch('main') ? { ...rule, body: { name: 'main', commit: { sha: MERGED.main } } } : rule))
       )
       const { core, outputs } = await coreWithOutputs(t)
 
       await runMerge({ github, core, env: mergeEnv() })
 
-      // The tip the scratch branch was made at is the one checked, after the merge answered already
-      // merged and before the develop merge; main is not read again, and no version file at the base.
-      assert.deepStrictEqual(requested(requests).slice(-7), [
-        `POST ${API.refs}`,
-        `POST ${API.merges}`,
+      // The tip that was read is the one checked, once main is found to hold the branch and before
+      // develop is asked about that same commit; main is not read again, and no version file at the base.
+      assert.deepStrictEqual(requested(requests).slice(-3), [
+        `GET ${API.compare(MERGED.main)}`,
         `GET ${API.commit(MERGED.main)}`,
-        `POST ${API.refs}`,
-        `POST ${API.merges}`,
-        `DELETE ${API.ref(SCRATCH.main)}`,
-        `DELETE ${API.ref(SCRATCH.develop)}`,
+        `GET ${API.compare(TIP.develop, MERGED.main)}`,
       ])
+      assert.deepStrictEqual(written(requests), [])
       assert.strictEqual(outputs()['base-sha'], MERGED.main)
-      assert.strictEqual(mergesAsked(requests)[1].head, MERGED.main)
     })
 
     it('refuses an unpublished retry once the base has moved on, bump or not, so other changes are not published under this version', async (t) => {
@@ -699,8 +718,7 @@ describe('release-merge', () => {
       for (const parents of [[MERGED.main, other], [MERGED.main]]) {
         const { github, requests } = await octokitFor(
           repositoryWith({
-            merges: [MERGE.done, MERGE.done],
-            extra: [commit(later, parents)],
+            extra: [holds(later), commit(later, parents)],
           }).map((rule) => (rule.path === API.branch('main') ? { ...rule, body: { name: 'main', commit: { sha: later } } } : rule))
         )
         const { core, outputs } = await coreWithOutputs(t)
@@ -711,10 +729,31 @@ describe('release-merge', () => {
           `parents ${parents.length}`
         )
 
-        // Refused before the develop merge, and the outputs are not set.
-        assert.deepStrictEqual(written(requests), [`POST ${API.refs}`, `POST ${API.merges}`, `DELETE ${API.ref(SCRATCH.main)}`])
+        // Refused before develop is asked about, with nothing written and no output set.
+        assert.deepStrictEqual(written(requests), [])
         assert.deepStrictEqual(outputs(), {})
       }
+    })
+
+    it('reads a merge GitHub answers as already merged as nothing to merge, and deletes the scratch branch', async (t) => {
+      // The comparison said main lacks the branch and the merge endpoint then answers 204, its
+      // answer for a base that already contains the head. The two agree in practice; if they ever
+      // do not, the 204 is not read as a merge commit.
+      const other = '8888888888888888888888888888888888888888'
+      const { github, requests } = await octokitFor(
+        repositoryWith({
+          branches: ['release/M26.test', 'main'],
+          merges: [MERGE.done],
+          extra: [commit(TIP.main, [other, TIP['release/M26.test']])],
+        })
+      )
+      const { core, outputs, logged } = await coreWithOutputs(t)
+
+      await runMerge({ github, core, env: mergeEnv({ INPUT_DEVELOP_BRANCH: '' }) })
+
+      assert.match(logged(), /main already has release\/M26\.test: nothing to merge/)
+      assert.strictEqual(outputs()['base-sha'], TIP.main)
+      assert.deepStrictEqual(written(requests), [`POST ${API.refs}`, `POST ${API.merges}`, `DELETE ${API.ref(SCRATCH.main)}`])
     })
 
     it('sets no output when the step fails after the merges, so a caller reading published under continue-on-error skips its writes', async (t) => {
@@ -736,8 +775,7 @@ describe('release-merge', () => {
       const { github, requests } = await octokitFor(
         repositoryWith({
           tag: PUBLISHED,
-          merges: [MERGE.done, MERGE.done],
-          extra: [{ method: 'GET', path: API.compare(TAG_COMMIT), body: { status: 'ahead' } }],
+          extra: [holds(TAG_COMMIT), holds(later), holds(TIP.develop, TAG_COMMIT)],
         }).map((rule) => (rule.path === API.branch('main') ? { ...rule, body: { name: 'main', commit: { sha: later } } } : rule))
       )
       const { core, outputs, logged } = await coreWithOutputs(t)
@@ -748,7 +786,8 @@ describe('release-merge', () => {
       // What a caller reads to skip the writes its deploy would repeat: the site's zip, a version
       // stored on the site, anything that is not idempotent.
       assert.strictEqual(outputs()['already-published'], 'yes')
-      assert.strictEqual(mergesAsked(requests)[1].head, TAG_COMMIT, 'develop is asked for the published commit')
+      assert.ok(requested(requests).includes(`GET ${API.compare(TIP.develop, TAG_COMMIT)}`), 'develop is asked about the published commit')
+      assert.deepStrictEqual(written(requests), [])
       assert.match(logged(), /main already has release\/M26\.test.*4\.17\.0 builds at ffffffffffffffffffffffffffffffffffffffff, the commit it was published from/s)
       assert.ok(!requested(requests).includes(`GET ${API.commit(later)}`), 'nothing is read about the tip')
     })
