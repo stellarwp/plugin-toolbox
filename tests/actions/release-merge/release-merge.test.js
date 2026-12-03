@@ -779,25 +779,36 @@ describe('release-merge', () => {
       }
     })
 
-    it('treats a 204 from the merge endpoint as nothing to merge, and deletes the temporary branch', async (t) => {
-      // The comparison said that main lacks the branch, and the merge endpoint then answers 204,
-      // which means that the base already contains the head. The two answers agree in practice. If
-      // they ever disagree, the action must not read the 204 as a merge commit.
-      const other = '8888888888888888888888888888888888888888'
-      const { github, requests } = await octokitFor(
-        repositoryWith({
-          branches: ['release/M26.test', 'main'],
-          merges: [MERGE.done],
-          extra: [commit(TIP.main, [other, TIP['release/M26.test']])],
-        })
-      )
-      const { core, outputs, logged } = await coreWithOutputs(t)
+    it('fails with neither branch moved when the merge endpoint answers that a temporary branch already has what is merged', async (t) => {
+      // The action only asks for a merge after it knows that the tip does not hold the head: the
+      // comparison said so, or the head is the merge commit that this run has just made. A 204
+      // then means that someone else moved the temporary branch to a commit that holds the head.
+      // Read as nothing to merge, it would leave develop out of the update while main moves.
+      for (const [into, answers, madeBeforeFailing] of [
+        ['main', [MERGE.done], [`POST ${API.refs}`, `POST ${API.merges}`, `DELETE ${API.ref(TEMP.main)}`]],
+        ['develop', [MERGE.main, MERGE.done], TEMP_ONLY],
+      ]) {
+        const { github, requests } = await octokitFor(repositoryWith({ merges: answers }))
+        const { core, outputs, logged } = await coreWithOutputs(t)
+        const label = into === 'main' ? 'release/M26\\.test' : 'main'
 
-      await runMerge({ github, core, env: mergeEnv({ INPUT_DEVELOP_BRANCH: '' }) })
+        await assert.rejects(
+          runMerge({ github, core, env: mergeEnv() }),
+          new RegExp(
+            `GitHub answered that the temporary branch release-merge/77-1/${into} already has ${label}, but ${into} did not have it at ` +
+              `${TIP[into].slice(0, 7)}, the commit that ${into} was read at: the temporary branch received a commit after this step ` +
+              'created it\\. Nothing was merged: main and develop are as they were\\. Run this step again\\.'
+          ),
+          into
+        )
 
-      assert.match(logged(), /main already has release\/M26\.test: nothing to merge/)
-      assert.strictEqual(outputs()['base-sha'], TIP.main)
-      assert.deepStrictEqual(written(requests), [`POST ${API.refs}`, `POST ${API.merges}`, `DELETE ${API.ref(TEMP.main)}`])
+        // No branch is moved, not even main when its merge was made, and every temporary branch is
+        // deleted. The log does not say that the branch already had the merge.
+        assert.deepStrictEqual(movesAsked(requests), [], into)
+        assert.deepStrictEqual(written(requests), madeBeforeFailing, into)
+        assert.doesNotMatch(logged(), /nothing to merge/, into)
+        assert.deepStrictEqual(outputs(), {}, into)
+      }
     })
 
     it('sets no output when the step fails after the merges, so a caller reading published under continue-on-error skips its writes', async (t) => {

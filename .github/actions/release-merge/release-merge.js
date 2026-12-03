@@ -444,11 +444,12 @@ function shortSha(sha) {
  * for it, and throws.
  *
  * runMerge checks first whether `tip` already holds `head`, and makes no temporary branch when it
- * does. The endpoint answers 204 in that case, and this function also reads a 204 as nothing to
- * merge.
+ * does. So this function is only called when `tip` does not hold `head`.
  *
  * The endpoint takes the temporary branch by name, so the merge is made on whatever commit that
- * branch points at. The function checks that this commit is `tip`, and throws when it is not.
+ * branch points at. The function checks that this commit is `tip`, and throws when it is not. It
+ * also throws when the endpoint answers 204, which says that the temporary branch already holds
+ * `head`: `tip` does not, so the branch is no longer at `tip`.
  *
  * @param {object} options
  * @param {object} options.github        The Octokit github-script supplies.
@@ -469,8 +470,7 @@ function shortSha(sha) {
  *
  * @throws {Error} When the merge conflicts, GitHub refuses it, or it was not made on `tip`.
  *
- * @returns {Promise<{merged: boolean, sha: string}>} Whether a merge commit was made, and the commit
- *          that `into` should point at: the merge commit, or `tip` when there was nothing to merge.
+ * @returns {Promise<string>} The merge commit, which `into` should point at.
  */
 async function mergeInto({ github, core, owner, repo, into, tempBranch, tip, head, message, label, howToResolve, nothingMerged }) {
   let response
@@ -487,16 +487,24 @@ async function mergeInto({ github, core, owner, repo, into, tempBranch, tip, hea
     throw new Error(`Merging ${label} into ${into} failed (HTTP ${error?.status}): ${error?.message}. ${nothingMerged}`)
   }
 
+  // Anyone who can push to the repository can push to the temporary branch before the merge. The
+  // two checks below fail the step when the merge was not made on `tip`.
+  //
+  // A 204 says that the temporary branch already holds `head`. `tip` does not, so someone else
+  // put `head` on the temporary branch. Read as nothing to merge, the 204 would leave `into` out
+  // of the update at the end while the other branch moves.
   if (response.status === 204) {
-    core.info(`${into} already has ${label}: nothing to merge.`)
-
-    return { merged: false, sha: tip }
+    throw new Error(
+      `GitHub answered that the temporary branch ${tempBranch} already has ${label}, but ${into} did not have it at ` +
+        `${shortSha(tip)}, the commit that ${into} was read at: the temporary branch received a commit after this step ` +
+        `created it. ${nothingMerged} Run this step again.`
+    )
   }
 
-  // The first parent of the merge commit is the commit that the merge was made on. Anyone who can
-  // push to the repository can push to the temporary branch before the merge. The merge commit then
-  // descends from their commit and from `tip`, so the update at the end, which only checks that
-  // `into` is still at `tip`, would move `into` to it and carry their commit along.
+  // The first parent of the merge commit is the commit that the merge was made on. When it is
+  // someone else's commit, the merge commit still descends from `tip`, so the update at the end,
+  // which only checks that `into` is still at `tip`, would move `into` to it and carry their
+  // commit along.
   const madeOn = response.data.parents?.[0]?.sha
   if (madeOn === undefined) {
     throw new Error(
@@ -513,7 +521,7 @@ async function mergeInto({ github, core, owner, repo, into, tempBranch, tip, hea
     )
   }
 
-  return { merged: true, sha: response.data.sha }
+  return response.data.sha
 }
 
 /**
@@ -816,7 +824,9 @@ async function runMerge({ github, core, env }) {
     await createTempBranch({ github, owner, repo, name: tempBranch, sha: tip, nothingMerged })
     tempBranches.push(tempBranch)
 
-    return mergeInto({ github, core, owner, repo, into, tempBranch, tip, head, message, label, howToResolve, nothingMerged })
+    const sha = await mergeInto({ github, core, owner, repo, into, tempBranch, tip, head, message, label, howToResolve, nothingMerged })
+
+    return { merged: true, sha }
   }
 
   let mergedBase

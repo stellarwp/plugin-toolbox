@@ -86,7 +86,9 @@ The merge endpoint takes the temporary branch by name. A commit that someone els
 branch before the merge would end up under the merge commit, and the update would carry it to the
 base. So the step checks that each merge commit was made on the tip the action read: its first
 parent is that tip. When it is not, the step fails before it moves a branch, with a message to run
-it again.
+it again. The step fails the same way when GitHub answers that the temporary branch already holds
+what is merged: the action only asks for a merge that the tip does not hold, so that answer means
+the temporary branch moved.
 
 GitHub's answer to an update it does not make gives no reason for a branch that moved, so the step
 reads the two branches again before it fails, and the message says what it found:
