@@ -962,9 +962,27 @@ describe('release-merge', () => {
       assert.deepStrictEqual(outputs(), {})
     })
 
-    it('deletes the first scratch branch when the second one cannot be created', async (t) => {
-      // By then the first one holds the merge commit for main: left behind, it would be a branch
-      // with the release merged and nothing pointing at why.
+    it('fails before any merge when the scratch branch cannot be created, naming the token, the rules and a branch in the way', async (t) => {
+      // What GitHub answers when a ruleset restricts who creates branches, and also when a branch
+      // named release-merge is in the way: the same words for both, so the message gives both causes.
+      const { github, requests } = await octokitFor(
+        repositoryWith({ scratch: { status: 422, body: { message: 'Reference update failed' } } })
+      )
+      const { core, outputs } = await coreWithOutputs(t)
+
+      await assert.rejects(
+        runMerge({ github, core, env: mergeEnv() }),
+        /Creating the scratch branch release-merge\/77-1\/main failed \(HTTP 422\): Reference update failed\. Each merge is tried on a scratch branch first, so the token and the repository's rules have to allow creating and deleting it, and the repository cannot have a branch named release-merge\. Nothing was merged: main and develop are as they were\./
+      )
+
+      // Nothing was created, so there is nothing to merge on and nothing to delete.
+      assert.deepStrictEqual(written(requests), [`POST ${API.refs}`])
+      assert.deepStrictEqual(outputs(), {})
+    })
+
+    it('says to delete the branch, not to change the token, when a scratch branch of that name already exists', async (t) => {
+      // A branch another run of this step left behind under the same run and attempt. The second
+      // one is refused here, so the first, which holds the merge commit for main by then, is deleted.
       const { github, requests } = await octokitFor(
         repositoryWith({
           scratch: { responses: [{ status: 201, body: {} }, { status: 422, body: { message: 'Reference already exists' } }] },
@@ -972,29 +990,18 @@ describe('release-merge', () => {
       )
       const { core, outputs } = await coreWithOutputs(t)
 
-      await assert.rejects(
-        runMerge({ github, core, env: mergeEnv() }),
-        /Creating the scratch branch release-merge\/77-1\/develop failed \(HTTP 422\): Reference already exists.*Nothing was merged: main and develop are as they were\./s
-      )
+      await assert.rejects(runMerge({ github, core, env: mergeEnv() }), (error) => {
+        assert.match(
+          error.message,
+          /^Creating the scratch branch release-merge\/77-1\/develop failed \(HTTP 422\): Reference already exists\. A branch of that name is left from another run of this step: delete it, then run this step again\. Nothing was merged: main and develop are as they were\.$/
+        )
+        assert.doesNotMatch(error.message, /token/)
+
+        return true
+      })
 
       assert.deepStrictEqual(written(requests), [`POST ${API.refs}`, `POST ${API.merges}`, `POST ${API.refs}`, `DELETE ${API.ref(SCRATCH.main)}`])
       assert.deepStrictEqual(movesAsked(requests), [])
-      assert.deepStrictEqual(outputs(), {})
-    })
-
-    it('fails before any merge when the scratch branch cannot be created', async (t) => {
-      const { github, requests } = await octokitFor(
-        repositoryWith({ scratch: { status: 403, body: { message: 'Resource not accessible by integration' } } })
-      )
-      const { core, outputs } = await coreWithOutputs(t)
-
-      await assert.rejects(
-        runMerge({ github, core, env: mergeEnv() }),
-        /Creating the scratch branch release-merge\/77-1\/main failed \(HTTP 403\): Resource not accessible by integration.*Nothing was merged: main and develop are as they were\./s
-      )
-
-      // Nothing was created, so there is nothing to merge on and nothing to delete.
-      assert.deepStrictEqual(written(requests), [`POST ${API.refs}`])
       assert.deepStrictEqual(outputs(), {})
     })
 

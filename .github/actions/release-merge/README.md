@@ -94,7 +94,8 @@ reads the two branches again before it fails, and the message says what it found
 
 The scratch branches are deleted when the step ends, whatever it did. One that could not be deleted
 is a warning in the log; a run cancelled in the few seconds they exist can leave them too. Nothing
-reads them, and they can be deleted by hand.
+reads them, and they can be deleted by hand. A repository with a branch named `release-merge` cannot
+hold them, since git keeps no branch under the name of another: the step fails before any merge.
 
 The action reads and writes no checkout: it needs none before it, and leaves whatever checkout the
 job has as it was. Check out `base-sha` after it for the steps that build the release.

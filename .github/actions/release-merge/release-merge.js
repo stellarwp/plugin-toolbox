@@ -364,9 +364,21 @@ async function createScratch({ github, owner, repo, name, sha, unchanged }) {
   try {
     await github.rest.git.createRef({ owner, repo, ref: `refs/heads/${name}`, sha })
   } catch (error) {
+    const failed = `Creating the scratch branch ${name} failed (HTTP ${error?.status}): ${error?.message}.`
+
+    // "Reference already exists" is GitHub's answer for a name that is taken, which a token or a
+    // rule has nothing to do with. Any other answer, "Reference update failed" for a rule that
+    // restricts who creates branches and for a branch named release-merge alike, gets both causes.
+    if (error?.status === 422 && /already exists/i.test(String(error?.message))) {
+      throw new Error(
+        `${failed} A branch of that name is left from another run of this step: delete it, then run this ` +
+          `step again. ${unchanged}`
+      )
+    }
+
     throw new Error(
-      `Creating the scratch branch ${name} failed (HTTP ${error?.status}): ${error?.message}. Each merge is ` +
-        `tried on a scratch branch first, so the token has to be allowed to create and delete it. ${unchanged}`
+      `${failed} Each merge is tried on a scratch branch first, so the token and the repository's rules have ` +
+        `to allow creating and deleting it, and the repository cannot have a branch named release-merge. ${unchanged}`
     )
   }
 }
@@ -567,7 +579,8 @@ async function moveBranches({ github, core, owner, repo, moves, unchanged }) {
   }
 
   const names = moves.map(({ branch }) => branch)
-  const both = `${names.join(' and ')}${names.length > 1 ? ' together' : ''}`
+  const several = names.length > 1
+  const both = `${names.join(' and ')}${several ? ' together' : ''}`
   const short = (sha) => sha.slice(0, 7)
   const tips = await tipsAfter({ github, owner, repo, moves })
 
@@ -575,7 +588,7 @@ async function moveBranches({ github, core, owner, repo, moves, unchanged }) {
   if (tips.every(({ now, to }) => now === to)) {
     core.warning(
       `Moving ${both} failed (${failure}), but the update was applied: ` +
-        `${names.length > 1 ? `${names.join(' and ')} hold their merge commits` : `${names[0]} holds its merge commit`}.`
+        `${several ? `${names.join(' and ')} hold their merge commits` : `${names[0]} holds its merge commit`}.`
     )
 
     return
@@ -605,13 +618,13 @@ async function moveBranches({ github, core, owner, repo, moves, unchanged }) {
 
     throw new Error(
       `${which} received a commit while the merges were being made, so GitHub moved ` +
-        `${names.length > 1 ? 'neither branch' : 'nothing'} (${failure}). Nothing was merged. Run this step again.`
+        `${several ? 'neither branch' : 'nothing'} (${failure}). Nothing was merged. Run this step again.`
     )
   }
 
   throw new Error(
     `GitHub did not move ${both}: ${failure}. ${unchanged} No commit reached ` +
-      `${names.length > 1 ? 'them' : 'it'} while the merges were being made: when the answer names a rule or a ` +
+      `${several ? 'them' : 'it'} while the merges were being made: when the answer names a rule or a ` +
       'permission, change that before running this step again.'
   )
 }
