@@ -49,17 +49,17 @@ In this order, stopping at the first failure:
    tag contains the branch: a retry of this release goes on, a tag made from another commit is
    refused.
 3. Makes the merge of the release branch into the base branch, a merge commit `Merge release/… into
-   main` (or `into master`), on a scratch branch: the base is not written yet. When the base
+   main` (or `into master`), on a temporary branch: the base is not written yet. When the base
    already holds the branch, a retry, nothing is merged: the commit to build is then the one the
    tag points at when the version is already published, and otherwise the base's tip, which has to
    be the commit that merged the branch. A base that has moved on since, by any commit, is refused.
    See [Versions it refuses](#versions-it-refuses).
 4. Makes the merge of that **merged commit** into develop, a merge commit `Merge main back into
-   develop (release/…)`, on a second scratch branch. The base branch rather than the release
+   develop (release/…)`, on a second temporary branch. The base branch rather than the release
    branch, so develop descends from the base and consecutive releases bring one version bump each
    instead of divergent copies of the same generated lines. Skipped when `develop-branch` is empty,
    for a repository that has no develop branch.
-5. Moves the base and develop to their merge commits in one update, then deletes the scratch
+5. Moves the base and develop to their merge commits in one update, then deletes the temporary
    branches. See [Both merges or neither](#both-merges-or-neither).
 
 The merge commit on the base branch is the `base-sha` output: what the caller checks out and builds
@@ -73,7 +73,7 @@ The merge endpoint has no dry run: it writes the merge commit to the branch it i
 the base and then for develop, a conflict on develop would leave the release on the base with no
 tag and no build, and a hotfix branch cut from the base in that window would ship it.
 
-So each merge is made on a scratch branch, created at the tip the action read:
+So each merge is made on a temporary branch, created at the tip the action read:
 `release-merge/<run id>-<attempt>/main` and `release-merge/<run id>-<attempt>/develop`. Only when
 both merge commits exist do the branches move, with the GraphQL mutation
 [`updateRefs`](https://docs.github.com/en/graphql/reference/git#mutation-updaterefs), which applies
@@ -93,7 +93,7 @@ reads the two branches again before it fails, and the message says what it found
 - One of them could not be read or compared with its merge commit, or holds it while the other
   does not. The message says what each one holds, to check by hand.
 
-The scratch branches are deleted when the step ends, whatever it did. One that could not be deleted
+The temporary branches are deleted when the step ends, whatever it did. One that could not be deleted
 is a warning in the log; a run cancelled in the few seconds they exist can leave them too. Nothing
 reads them, and they can be deleted by hand. A repository with a branch named `release-merge` cannot
 hold them, since git keeps no branch under the name of another: the step fails before any merge.
@@ -107,7 +107,7 @@ Every step is safe to run again after a late failure, which is what a retry from
 does:
 
 - A branch that already holds the other has nothing to merge. The action asks GitHub that before it
-  makes the scratch branch, so a run that finds both branches that way writes nothing: no scratch
+  makes the temporary branch, so a run that finds both branches that way writes nothing: no temporary
   branch, no merge, no update. What the caller then builds and publishes is the commit the tag
   points at, or the base's tip when there is no tag yet, which has to be the commit that merged
   the branch; see [Versions it refuses](#versions-it-refuses).
@@ -221,7 +221,7 @@ this; without `head`, the tip at that moment is what merges.
 | `version` | yes | | The version being released: three or four numeric parts. |
 | `base-branch` | no | `main` | The branch the release is merged into: `main`, or `master` where that is the repository's name for it. |
 | `develop-branch` | no | `develop` | The branch the base is merged back into. Empty for a repository without one: only the first merge is made. Write `develop-branch: ''` in the caller itself; a `workflow_dispatch` input left empty takes its default, so the empty value cannot be passed through one. |
-| `token` | no | `github.token` | The token for the merges, the scratch branches and the reads. Needs `contents: write`. See [The token](#the-token). |
+| `token` | no | `github.token` | The token for the merges, the temporary branches and the reads. Needs `contents: write`. See [The token](#the-token). |
 
 ## Outputs
 
@@ -255,7 +255,7 @@ actionlint 1.7 does not know the key and the plugin repositories lint their work
 
 ## The token
 
-The job needs `contents: write`, and the token is used for the two merges, the scratch branches
+The job needs `contents: write`, and the token is used for the two merges, the temporary branches
 they are made on, the update that moves the base and develop, and the branch, tag, release and file
 reads. It only ever reaches github-script's client: it is never handed to git, never on a command
 line and never in the log. The caller's checkout, when there is one, can use
@@ -265,13 +265,13 @@ The default `github.token` is enough when the repository's rules allow what the 
 fast-forward of the base branch and of develop to a merge commit, and branches created and deleted
 under `release-merge/`. The merges are made through the API, not opened as pull requests, so a base
 branch that only accepts pull requests refuses the update, with any token that is not on the rule's
-bypass list, and so does a rule that restricts who creates branches, for the scratch ones; a rule
+bypass list, and so does a rule that restricts who creates branches, for the temporary ones; a rule
 that requires signed commits is satisfied, since GitHub signs the merge commits it makes. GiveWP's
 rules are the reference shape: the branches are protected from deletion and non-fast-forward pushes,
 and `github.token` writes the merges. It also writes a release that changes files under
-`.github/workflows/`: the scratch branches and the update take them. What `github.token` writes
+`.github/workflows/`: the temporary branches and the update take them. What `github.token` writes
 starts no workflow run. Another token does, so a workflow that runs on every pushed branch would
-run on the scratch branches for the seconds they exist; leave `release-merge/**` out of its
+run on the temporary branches for the seconds they exist; leave `release-merge/**` out of its
 branches then. The human gate is not the token: the caller puts the job in an environment with
 required reviewers, and the release branch reached this step after its review and QA approval. A
 repository whose rules still need another actor should pass a GitHub App installation token minted
