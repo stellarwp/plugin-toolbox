@@ -6,11 +6,16 @@
  * after this action and its build, at the commit this one leaves on the base (`base-sha`).
  *
  * runMerge checks the inputs and the version against the repository's tags, then asks GitHub for
- * the two merges. Everything goes through the Octokit github-script supplies: the action reads and
- * writes no checkout, so a test runs it against a recorded client and asserts the requests.
+ * the two merges. It makes each merge on a temporary branch first. When both merge commits exist,
+ * it moves the base and develop to them in one update, and GitHub moves both branches or neither.
+ * A conflict in either merge leaves the base and develop as they were.
  *
- * Every step is safe to run again after a late failure: a branch that already holds the release
- * merges as a no-op.
+ * Everything goes through the Octokit github-script supplies: the action reads and writes no
+ * checkout, so a test runs it against a recorded client and asserts the requests.
+ *
+ * Every step is safe to run again after a late failure. A branch that already holds the release
+ * has nothing to merge. A run that finds the base and develop in that state writes nothing: it
+ * creates no temporary branch either.
  */
 
 const { validateVersion: validateReleaseVersion } = require('../../lib/versions.js')
@@ -117,7 +122,7 @@ function mergeMessage(from, into) {
  * Whether a failed merge request is GitHub reporting a conflict, as opposed to any other refusal.
  *
  * The merge endpoint answers 409 for two things: a conflict between the branches, and a base that
- * moved while the merge was being made. Only the first is a conflict for the caller to resolve.
+ * moved while the merge was being made. Only the first is a conflict for a person to resolve.
  *
  * @param {Error} error The Octokit error.
  *
@@ -287,7 +292,11 @@ async function assertBranchHoldsVersion({ github, owner, repo, branch, ref, vers
 }
 
 /**
- * Whether a commit contains a branch: the tag of a published version, against the release branch.
+ * Whether one commit contains another. runMerge asks two questions with it:
+ *
+ * - Does the tag of a published version contain the release branch?
+ * - Does the tip of the base, or of develop, already contain the commit that is about to be merged
+ *   into it?
  *
  * @param {object} options
  * @param {object} options.github The Octokit github-script supplies.
@@ -341,63 +350,358 @@ async function commitMergesBranch({ github, owner, repo, branch, ref, sha }) {
 }
 
 /**
- * Merges one branch, or commit, into another as a merge commit, through the API.
+ * Creates the temporary branch that a merge is made on. The temporary branch starts at the tip of
+ * the branch that the merge is for.
  *
- * GitHub makes the merge commit under the token's identity and signs it. A base that already holds
- * the head answers 204 and nothing is written, which is what a retry after a late failure finds. A
- * conflict prints the MERGE_CONFLICT marker on a line of its own, where the release dashboard looks
- * for it, and fails; nothing is written for that branch.
+ * The merge endpoint has no dry run: it writes the merge commit to the branch that it is given. If
+ * the action gave it the base and then develop, the base would hold its merge before the merge
+ * into develop was tried.
  *
  * @param {object} options
- * @param {object} options.github  The Octokit github-script supplies.
- * @param {object} options.core    The @actions/core toolkit.
- * @param {string} options.owner   The repository owner.
- * @param {string} options.repo    The repository name.
- * @param {string} options.into    The branch merged into, e.g. `main`.
- * @param {string} options.head    What is merged: a branch name or a commit hash.
- * @param {string} options.message The merge commit message.
- * @param {string} options.label   How to name `head` in the log, e.g. `release/M26.test`.
+ * @param {object} options.github        The Octokit github-script supplies.
+ * @param {string} options.owner         The repository owner.
+ * @param {string} options.repo          The repository name.
+ * @param {string} options.name          The temporary branch to create.
+ * @param {string} options.sha           The commit to create it at.
+ * @param {string} options.nothingMerged The sentence that closes the error message. It says that
+ *                                       the base and develop were not written.
  *
- * @throws {Error} When the merge conflicts or GitHub refuses it.
+ * @throws {Error} When GitHub refuses to create the branch.
  *
- * @returns {Promise<{merged: boolean, sha: string}>} Whether a merge commit was made, and the commit
- *          `into` points at afterwards: the merge commit, or its tip when there was nothing to merge.
+ * @returns {Promise<void>} Resolves once the branch exists.
  */
-async function mergeInto({ github, core, owner, repo, into, head, message, label }) {
+async function createTempBranch({ github, owner, repo, name, sha, nothingMerged }) {
+  try {
+    await github.rest.git.createRef({ owner, repo, ref: `refs/heads/${name}`, sha })
+  } catch (error) {
+    const whatFailed = `Creating the temporary branch ${name} failed (HTTP ${error?.status}): ${error?.message}.`
+
+    // GitHub answers "Reference already exists" when a branch of that name exists. The token and
+    // the rules are not the cause, so that message does not mention them. GitHub answers
+    // "Reference update failed" both when a rule restricts who creates branches and when the
+    // repository has a branch named release-merge. The message for any other answer gives these
+    // two causes.
+    if (error?.status === 422 && /already exists/i.test(String(error?.message))) {
+      throw new Error(
+        `${whatFailed} A branch of that name is left from another run of this step: delete it, then run this ` +
+          `step again. ${nothingMerged}`
+      )
+    }
+
+    throw new Error(
+      `${whatFailed} Each merge is tried on a temporary branch first, so the token and the repository's rules have ` +
+        `to allow creating and deleting it, and the repository cannot have a branch named release-merge. ${nothingMerged}`
+    )
+  }
+}
+
+/**
+ * Deletes the temporary branches that the run created, whether the run passed or failed.
+ *
+ * If a temporary branch cannot be deleted, the step warns and goes on. By then the release is
+ * merged, or the run has already failed with its own message. Nothing reads a temporary branch.
+ *
+ * @param {object}   options
+ * @param {object}   options.github The Octokit github-script supplies.
+ * @param {object}   options.core   The @actions/core toolkit.
+ * @param {string}   options.owner  The repository owner.
+ * @param {string}   options.repo   The repository name.
+ * @param {string[]} options.names  The temporary branches that were created.
+ *
+ * @returns {Promise<void>} Resolves once every deletion was tried.
+ */
+async function deleteTempBranches({ github, core, owner, repo, names }) {
+  for (const name of names) {
+    try {
+      await github.rest.git.deleteRef({ owner, repo, ref: `heads/${name}` })
+    } catch (error) {
+      core.warning(
+        `The temporary branch ${name} could not be deleted (HTTP ${error?.status}): ${error?.message}. ` +
+          'Delete it by hand; nothing reads it.'
+      )
+    }
+  }
+}
+
+/**
+ * A commit hash as a message shows it: its first seven characters.
+ *
+ * @param {string} sha The commit hash.
+ *
+ * @returns {string} The short hash.
+ */
+function shortSha(sha) {
+  return sha.slice(0, 7)
+}
+
+/**
+ * Makes one merge commit, on a temporary branch that starts at the tip of `into`, the branch that
+ * the merge is for. This function does not write `into`: moveBranches moves it to the merge commit
+ * once every merge is made.
+ *
+ * GitHub makes the merge commit under the token's identity and signs it. On a conflict, the
+ * function prints the MERGE_CONFLICT marker on a line of its own, where the release dashboard looks
+ * for it, and throws.
+ *
+ * runMerge checks first whether `tip` already holds `head`, and makes no temporary branch when it
+ * does. So this function is only called when `tip` does not hold `head`.
+ *
+ * The endpoint takes the temporary branch by name, so the merge is made on whatever commit that
+ * branch points at. The function checks that this commit is `tip`, and throws when it is not. It
+ * also throws when the endpoint answers 204, which says that the temporary branch already holds
+ * `head`: `tip` does not, so the branch is no longer at `tip`.
+ *
+ * @param {object} options
+ * @param {object} options.github        The Octokit github-script supplies.
+ * @param {object} options.core          The @actions/core toolkit.
+ * @param {string} options.owner         The repository owner.
+ * @param {string} options.repo          The repository name.
+ * @param {string} options.into          The branch the merge is for, e.g. `main`.
+ * @param {string} options.tempBranch    The temporary branch that the merge is made on. It starts
+ *                                       at `tip`.
+ * @param {string} options.tip           The commit that `into` pointed at when it was read.
+ * @param {string} options.head          What is merged: a commit hash.
+ * @param {string} options.message       The merge commit message.
+ * @param {string} options.label         How to name `head` in the log, e.g. `release/M26.test`.
+ * @param {string} options.howToResolve  The sentences that tell a person how to resolve a
+ *                                       conflict by hand. They are the same for either merge.
+ * @param {string} options.nothingMerged The sentence that closes a failure message. It says that
+ *                                       the base and develop were not written.
+ *
+ * @throws {Error} When the merge conflicts, GitHub refuses it, or it was not made on `tip`.
+ *
+ * @returns {Promise<string>} The merge commit, which `into` should point at.
+ */
+async function mergeInto({ github, core, owner, repo, into, tempBranch, tip, head, message, label, howToResolve, nothingMerged }) {
   let response
   try {
-    response = await github.rest.repos.merge({ owner, repo, base: into, head, commit_message: message })
+    response = await github.rest.repos.merge({ owner, repo, base: tempBranch, head, commit_message: message })
   } catch (error) {
     if (isConflict(error)) {
       // core.info prints a plain line: the marker has to open an output line to count, see the README.
       core.setOutput('conflict', into)
-      core.info(
-        `MERGE_CONFLICT: merging ${label} into ${into} conflicted. Resolve it on ${into} by hand and ` +
-          `push, then run this step again. Nothing was merged into ${into}.`
-      )
-      throw new Error(
-        `Merging ${label} into ${into} stopped on a conflict. Resolve it on ${into} by hand and push, ` +
-          `then run this step again: the merges already done are kept. Nothing was merged into ${into}.`
-      )
+      core.info(`MERGE_CONFLICT: merging ${label} into ${into} conflicted. ${howToResolve} ${nothingMerged}`)
+      throw new Error(`Merging ${label} into ${into} stopped on a conflict. ${howToResolve} ${nothingMerged}`)
     }
 
-    if (error?.status === 409) {
-      throw new Error(
-        `Merging ${label} into ${into} was refused: ${into} moved while the merge was being made ` +
-          `(${error.message}). Run this step again; the merges already done are kept.`
-      )
-    }
-
-    throw new Error(`Merging ${label} into ${into} failed (HTTP ${error?.status}): ${error?.message}`)
+    throw new Error(`Merging ${label} into ${into} failed (HTTP ${error?.status}): ${error?.message}. ${nothingMerged}`)
   }
 
+  // Anyone who can push to the repository can push to the temporary branch before the merge. The
+  // two checks below fail the step when the merge was not made on `tip`.
+  //
+  // A 204 says that the temporary branch already holds `head`. `tip` does not, so someone else
+  // put `head` on the temporary branch. Read as nothing to merge, the 204 would leave `into` out
+  // of the update at the end while the other branch moves.
   if (response.status === 204) {
-    core.info(`${into} already has ${label}: nothing to merge.`)
-
-    return { merged: false, sha: await readBranchTip({ github, owner, repo, branch: into }) }
+    throw new Error(
+      `GitHub answered that the temporary branch ${tempBranch} already has ${label}, but ${into} did not have it at ` +
+        `${shortSha(tip)}, the commit that ${into} was read at: the temporary branch received a commit after this step ` +
+        `created it. ${nothingMerged} Run this step again.`
+    )
   }
 
-  return { merged: true, sha: response.data.sha }
+  // The first parent of the merge commit is the commit that the merge was made on. When it is
+  // someone else's commit, the merge commit still descends from `tip`, so the update at the end,
+  // which only checks that `into` is still at `tip`, would move `into` to it and carry their
+  // commit along.
+  const madeOn = response.data.parents?.[0]?.sha
+  if (madeOn === undefined) {
+    throw new Error(
+      `GitHub's answer to the merge of ${label} into ${into} does not name the commit that the merge was made on, ` +
+        `so this step cannot confirm that it was made on ${shortSha(tip)}, the commit that ${into} was read at. ` +
+        `${nothingMerged} Run this step again.`
+    )
+  }
+  if (madeOn !== tip) {
+    throw new Error(
+      `The merge of ${label} into ${into} was made on ${shortSha(madeOn)}, not on ${shortSha(tip)}, the commit that ` +
+        `${into} was read at: the temporary branch ${tempBranch} received a commit after this step created it. ` +
+        `${nothingMerged} Run this step again.`
+    )
+  }
+
+  return response.data.sha
+}
+
+/**
+ * The mutation that moves several branches at once: GitHub applies every update or none.
+ *
+ * The REST API moves one ref per request. With two requests, GitHub could move the base and then
+ * refuse develop, which is the state that the temporary branches exist to avoid.
+ */
+const UPDATE_REFS = `mutation ($input: UpdateRefsInput!) {
+  updateRefs(input: $input) {
+    clientMutationId
+  }
+}`
+
+/**
+ * What GitHub answered to a failed update, on one line.
+ *
+ * When GitHub refuses the update, it answers with GraphQL errors, and Octokit joins them with a
+ * line break before each one. When the request gets no usable answer, the error has a status and a
+ * message instead.
+ *
+ * @param {Error} error The Octokit error.
+ *
+ * @returns {string} The answer.
+ */
+function failureReason(error) {
+  if (Array.isArray(error?.errors)) {
+    return error.errors.map(({ message }) => String(message).replace(/\.+$/, '')).join('; ')
+  }
+
+  return `HTTP ${error?.status}: ${error?.message}`
+}
+
+/**
+ * After a failed update, reads the tip of each branch and whether the branch holds its merge
+ * commit.
+ *
+ * GitHub's answer does not say what happened. For a branch that moved, GitHub answers "Something
+ * went wrong", the same text as for a failure on its own side. And GitHub may have applied a
+ * request that got no answer.
+ *
+ * If the tip is neither the commit that the merge was made on nor the merge commit, the function
+ * compares the tip with the merge commit. If the tip descends from the merge commit, GitHub applied
+ * the update and the branch received a commit afterwards. Without this comparison, the message
+ * would say that nothing was merged, for a branch that holds the release.
+ *
+ * @param {object}   options
+ * @param {object}   options.github The Octokit github-script supplies.
+ * @param {string}   options.owner  The repository owner.
+ * @param {string}   options.repo   The repository name.
+ * @param {object[]} options.moves  `{branch, from, to}` per branch.
+ *
+ * @returns {Promise<object[]>} Each move, with two more fields. `currentTip` is the branch's tip,
+ *          or null if the tip could not be read. `hasMergeCommit` says whether `currentTip` is the
+ *          merge commit or descends from it, and is null if that could not be checked.
+ */
+async function readBranchStates({ github, owner, repo, moves }) {
+  const states = []
+  for (const move of moves) {
+    let currentTip = null
+    let hasMergeCommit = null
+    try {
+      currentTip = (await github.rest.repos.getBranch({ owner, repo, branch: move.branch })).data.commit.sha
+      hasMergeCommit =
+        currentTip === move.to ||
+        (currentTip !== move.from &&
+          (await commitContainsBranch({ github, owner, repo, branch: move.branch, ref: move.to, sha: currentTip })))
+    } catch {
+      // The values stay null, and the message says what could not be read or compared.
+    }
+    states.push({ ...move, currentTip, hasMergeCommit })
+  }
+
+  return states
+}
+
+/**
+ * Moves the base and develop to their merge commits in one update, so the remote never holds one
+ * merge without the other.
+ *
+ * The update moves each branch from the tip that its merge was made on. If a branch is no longer
+ * at that tip, GitHub refuses the update and moves no branch. The merge commit descends from the
+ * tip, so the move is a fast-forward and never needs to be forced.
+ *
+ * When the update fails, the function reads the branches again, and the message says what they
+ * hold. The message states only what was checked, because each case needs a different action from
+ * the reader.
+ *
+ * @param {object}   options
+ * @param {object}   options.github        The Octokit github-script supplies.
+ * @param {object}   options.core          The @actions/core toolkit.
+ * @param {string}   options.owner         The repository owner.
+ * @param {string}   options.repo          The repository name.
+ * @param {object[]} options.moves         `{branch, from, to}` per branch. `from` is the tip that
+ *                                         the branch was read at, and `to` is the merge commit made
+ *                                         on that tip.
+ * @param {string}   options.nothingMerged The sentence that closes a message when the base and
+ *                                         develop were not written.
+ *
+ * @throws {Error} When the repository cannot be read, a branch received a commit while the merges
+ *                 were being made, GitHub does not move the branches, or the update failed and what
+ *                 the branches hold cannot be confirmed.
+ *
+ * @returns {Promise<void>} Resolves once the branches are moved. That includes a request that
+ *          failed while the branches hold their merge commits.
+ */
+async function moveBranches({ github, core, owner, repo, moves, nothingMerged }) {
+  let repositoryId
+  try {
+    repositoryId = (await github.rest.repos.get({ owner, repo })).data.node_id
+  } catch (error) {
+    throw new Error(`Reading ${owner}/${repo} failed (HTTP ${error?.status}): ${error?.message}. ${nothingMerged}`)
+  }
+
+  const refUpdates = moves.map(({ branch, from, to }) => ({ name: `refs/heads/${branch}`, beforeOid: from, afterOid: to }))
+  let reason
+  try {
+    await github.graphql(UPDATE_REFS, { input: { repositoryId, refUpdates } })
+
+    return
+  } catch (error) {
+    reason = failureReason(error)
+  }
+
+  const names = moves.map(({ branch }) => branch)
+  const plural = names.length > 1
+  const branchList = names.join(' and ')
+  const branchListTogether = plural ? `${branchList} together` : branchList
+  const states = await readBranchStates({ github, owner, repo, moves })
+
+  // The request failed, and GitHub applied the update: the connection was lost after that. A
+  // branch that received a commit after the update still holds its merge commit.
+  if (states.every(({ hasMergeCommit }) => hasMergeCommit === true)) {
+    core.warning(
+      `Moving ${branchListTogether} failed (${reason}), but the update was applied: ` +
+        `${branchList} ${plural ? 'hold their merge commits' : 'holds its merge commit'}.`
+    )
+
+    return
+  }
+
+  // At least one branch could not be read or compared, or one branch holds its merge commit and
+  // the other does not.
+  if (states.some(({ hasMergeCommit }) => hasMergeCommit !== false)) {
+    const descriptions = states.map(({ branch, currentTip, hasMergeCommit }) => {
+      if (currentTip === null) {
+        return `${branch} could not be read`
+      }
+      if (hasMergeCommit === null) {
+        return `${branch} is at ${shortSha(currentTip)}, which could not be compared with its merge commit`
+      }
+
+      return hasMergeCommit ? `${branch} holds its merge commit` : `${branch} is at ${shortSha(currentTip)}`
+    })
+
+    throw new Error(
+      `Moving ${branchListTogether} failed (${reason}), and what the branches hold now could not be confirmed: ` +
+        `${descriptions.join(', ')}. Check them before running this step again.`
+    )
+  }
+
+  // From here on, no branch holds its merge commit. The comparison checked that; it is not
+  // inferred from a tip that changed.
+  const moved = states.filter(({ currentTip, from }) => currentTip !== from)
+  if (moved.length > 0) {
+    const movedList = moved
+      .map(({ branch, from, currentTip }) => `${branch} (at ${shortSha(currentTip)}, the merge was made on ${shortSha(from)})`)
+      .join(' and ')
+
+    throw new Error(
+      `${movedList} received a commit while the merges were being made, so GitHub moved ` +
+        `${plural ? 'neither branch' : 'nothing'} (${reason}). Nothing was merged. Run this step again.`
+    )
+  }
+
+  throw new Error(
+    `GitHub did not move ${branchListTogether}: ${reason}. ${nothingMerged} No commit reached ` +
+      `${plural ? 'them' : 'it'} while the merges were being made: when the answer names a rule or a ` +
+      'permission, change that before running this step again.'
+  )
 }
 
 /**
@@ -411,6 +715,11 @@ async function mergeInto({ github, core, owner, repo, into, head, message, label
  * commit in the history. A repository without a develop branch leaves `develop-branch` empty, and
  * only the first merge is made.
  *
+ * The action writes the two merges together or not at all. It makes each merge on a temporary
+ * branch. Once both merge commits exist, it moves the base and develop to them in one update. If
+ * the merges were written one after the other, a conflict on develop would leave the release on
+ * the base with no tag and no build. A hotfix branch cut from the base would then ship that code.
+ *
  * Nothing is read from or written to a checkout: the caller checks out `base-sha` afterwards for
  * the steps that build the release from it.
  *
@@ -420,9 +729,9 @@ async function mergeInto({ github, core, owner, repo, into, head, message, label
  * @param {object} options.env    The environment the action manifest put its inputs in.
  *
  * @throws {Error} When an input is wrong, a branch is missing, the tag exists without a release, a
- *                 merge conflicts, or a read or a merge fails.
+ *                 merge conflicts, a branch moved while the merges were made, or a read or a write fails.
  *
- * @returns {Promise<void>} Resolves once both merges are made and the outputs are set,
+ * @returns {Promise<void>} Resolves once both branches hold their merge and the outputs are set,
  *          `already-published` among them: `yes` when the version's release already existed when the step started.
  */
 async function runMerge({ github, core, env }) {
@@ -454,9 +763,11 @@ async function runMerge({ github, core, env }) {
         'the deploy again on the branch as it is now. Nothing was merged.'
     )
   }
-  for (const name of develop === null ? [base] : [base, develop]) {
-    await readBranchTip({ github, owner, repo, branch: name })
-  }
+
+  // The tips of the base and develop are read once as well. Each merge is made on the tip that
+  // was read, and the update moves the branch from that tip to the merge commit, or does not move it.
+  const baseTip = await readBranchTip({ github, owner, repo, branch: base })
+  const developTip = develop === null ? null : await readBranchTip({ github, owner, repo, branch: develop })
 
   await assertBranchHoldsVersion({ github, owner, repo, branch, ref: branchSha, version })
 
@@ -475,58 +786,123 @@ async function runMerge({ github, core, env }) {
     core.info(`${version} is already published (${releaseUrl}) from ${branch}: nothing to publish again.`)
   }
 
-  const { merged: mergedBase, sha: mergedSha } = await mergeInto({
-    github,
-    core,
-    owner,
-    repo,
-    into: base,
-    head: branchSha,
-    message: mergeMessage(branch, base),
-    label: branch,
-  })
+  // Until the update at the end, the action writes only the temporary branches. Their names carry
+  // the run id and the attempt, so two runs never share a temporary branch. From here on, a failure
+  // message closes with this sentence when the base and develop are where they were.
+  const nothingMerged = `Nothing was merged: ${develop === null ? `${base} is as it was` : `${base} and ${develop} are as they were`}.`
+  // A conflict is resolved the way a release is merged by hand: the release branch into the base,
+  // then the base into develop. The instruction is the same for a conflict in either merge, and for
+  // a hotfix cut from the base as for a release cut from develop. The next run then finds each
+  // branch holding what would be merged into it.
+  //
+  // The merge by hand marks the pull request of the release branch as merged. A repository with
+  // "Automatically delete head branches" on then deletes the release branch, and a run started on
+  // that branch has nothing to start on. So the instruction says to restore the branch first.
+  const restore =
+    `If GitHub then deletes ${branch}, because its pull request is marked as merged, restore the branch ` +
+    'on the pull request.'
+  const howToResolve =
+    develop === null
+      ? `Merge ${branch} into ${base} by hand, resolve the conflict and push. ${restore} Then run this step ` +
+        'again: it finds the merge done and goes on with the release.'
+      : `Merge ${branch} into ${base} by hand, then ${base} into ${develop}, resolve the conflict and push ` +
+        `both branches. ${restore} Then run this step again: it finds the merges done and goes on with the release.`
+  const tempPrefix = `release-merge/${env.GITHUB_RUN_ID}-${env.GITHUB_RUN_ATTEMPT}`
+  const tempBranches = []
+  const mergeOnTempBranch = async ({ into, tip, head, message, label, headIsNew = false }) => {
+    // If the tip already holds the head, there is nothing to merge. A retry after a late failure
+    // finds that for the base and for develop. The action checks this before it creates the
+    // temporary branch, so that retry writes nothing. When this run has just made the head, no
+    // branch holds it yet, so the check is skipped.
+    if (!headIsNew && (await commitContainsBranch({ github, owner, repo, branch: label, ref: head, sha: tip }))) {
+      core.info(`${into} already has ${label}: nothing to merge.`)
 
-  // base-sha is the commit the release is published at and built from. A merge that was made is
-  // that merge commit, which holds the version the branch was just checked for. A retry that found
-  // the merge done gets the base's tip, and that tip is only this release while nothing has been
-  // merged or pushed since: a publish that failed after the deploy, then another release, then a
-  // retry would build the later release's code and publish it under this version, since the
-  // caller's deploy and publish each skip what they find done. So when the version is already
-  // published, the retry builds the commit the tag was made from, what was published, and the base
-  // moving on changes nothing; when it is not, the tip has to be the commit that merged the branch.
-  let baseSha = mergedSha
-  if (!mergedBase) {
-    if (tagged) {
-      baseSha = tagSha
-      core.info(`${version} builds at ${tagSha}, the commit it was published from.`)
-    } else if (!(await commitMergesBranch({ github, owner, repo, branch, ref: branchSha, sha: mergedSha }))) {
-      throw new Error(
-        `${base} already had ${branch} and has moved on since: its tip ${mergedSha} is not the commit that merged ` +
-          `${branch}, so a build from it would publish other changes under ${version}. There is nothing left ` +
-          `to merge for ${version}; finish it by hand at the commit that merged ${branch} into ${base}, or ` +
-          'release another version. Nothing was merged.'
-      )
+      return { merged: false, sha: tip }
     }
+
+    const tempBranch = `${tempPrefix}/${into}`
+    await createTempBranch({ github, owner, repo, name: tempBranch, sha: tip, nothingMerged })
+    tempBranches.push(tempBranch)
+
+    const sha = await mergeInto({ github, core, owner, repo, into, tempBranch, tip, head, message, label, howToResolve, nothingMerged })
+
+    return { merged: true, sha }
   }
 
-  // The second merge takes that commit, not the base's name, so develop receives exactly what is
-  // being released even if the base moves on.
+  let mergedBase
   let mergedDevelop = null
-  if (develop === null) {
-    core.info(`develop-branch is empty: ${base} is not merged back into a develop branch.`)
-  } else {
-    mergedDevelop = (
-      await mergeInto({
-        github,
-        core,
-        owner,
-        repo,
+  let baseSha
+  try {
+    const baseMerge = await mergeOnTempBranch({
+      into: base,
+      tip: baseTip,
+      head: branchSha,
+      message: mergeMessage(branch, base),
+      label: branch,
+    })
+    mergedBase = baseMerge.merged
+
+    // base-sha is the commit the release is published at and built from. A merge that was made is
+    // that merge commit, which holds the version the branch was just checked for. A retry that found
+    // the merge done gets the base's tip, and that tip is only this release while nothing has been
+    // merged or pushed since: a publish that failed after the deploy, then another release, then a
+    // retry would build the later release's code and publish it under this version, since the
+    // caller's deploy and publish each skip what they find done. So when the version is already
+    // published, the retry builds the commit the tag was made from, what was published, and the base
+    // moving on changes nothing; when it is not, the tip has to be the commit that merged the branch.
+    //
+    // A base that was fast-forwarded to the release branch has no merge commit: its tip is the
+    // branch's tip. A merge by hand leaves that when the branch already contains the base, as a
+    // hotfix cut from the base does, and a release cut from a develop that the base was merged back
+    // into. That tip holds nothing but the release, so the retry builds it.
+    baseSha = baseMerge.sha
+    if (!mergedBase) {
+      if (tagged) {
+        baseSha = tagSha
+        core.info(`${version} builds at ${tagSha}, the commit it was published from.`)
+      } else if (
+        baseTip !== branchSha &&
+        !(await commitMergesBranch({ github, owner, repo, branch, ref: branchSha, sha: baseTip }))
+      ) {
+        throw new Error(
+          `${base} already had ${branch} and has moved on since: its tip ${baseTip} is not the commit that merged ` +
+            `${branch}, so a build from it would publish other changes under ${version}. There is nothing left ` +
+            `to merge for ${version}; finish it by hand at the commit that merged ${branch} into ${base}, or ` +
+            `release another version. ${nothingMerged}`
+        )
+      }
+    }
+
+    const moves = mergedBase ? [{ branch: base, from: baseTip, to: baseSha }] : []
+
+    // The second merge takes that commit, not the base's name, so develop receives exactly what is
+    // being released even if the base moves on.
+    if (develop === null) {
+      core.info(`develop-branch is empty: ${base} is not merged back into a develop branch.`)
+    } else {
+      const developMerge = await mergeOnTempBranch({
         into: develop,
+        tip: developTip,
         head: baseSha,
         message: `Merge ${base} back into ${develop} (${branch})`,
         label: base,
+        headIsNew: mergedBase,
       })
-    ).merged
+      mergedDevelop = developMerge.merged
+      if (mergedDevelop) {
+        moves.push({ branch: develop, from: developTip, to: developMerge.sha })
+      }
+    }
+
+    // Every merge commit exists, so the branches move to them now, in one update. A branch that
+    // already held its merge is not part of the update.
+    if (moves.length > 0) {
+      await moveBranches({ github, core, owner, repo, moves, nothingMerged })
+    }
+  } finally {
+    // The temporary branches are deleted after the update, not before. Until the update, they are
+    // the only branches that hold the merge commits.
+    await deleteTempBranches({ github, core, owner, repo, names: tempBranches })
   }
 
   // One item of the list the deploy's actions write to the job summary, with each branch as a link.
