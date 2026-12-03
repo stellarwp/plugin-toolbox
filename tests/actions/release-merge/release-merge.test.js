@@ -148,10 +148,23 @@ function files(contents = {}, ref = TIP['release/M26.test']) {
     }))
 }
 
+/**
+ * The body of a merge commit as the merge endpoint answers it. The first parent is the commit that
+ * the merge was made on, the second is the commit that was merged.
+ *
+ * @param {string}   sha     The merge commit.
+ * @param {string[]} parents Its parents' hashes.
+ *
+ * @returns {object} The body.
+ */
+function mergeCommit(sha, parents) {
+  return { sha, parents: parents.map((parent) => ({ sha: parent })) }
+}
+
 /** What the merge endpoint answers: a merge commit, nothing to merge, or a refusal. */
 const MERGE = {
-  main: { status: 201, body: { sha: MERGED.main } },
-  develop: { status: 201, body: { sha: MERGED.develop } },
+  main: { status: 201, body: mergeCommit(MERGED.main, [TIP.main, TIP['release/M26.test']]) },
+  develop: { status: 201, body: mergeCommit(MERGED.develop, [TIP.develop, MERGED.main]) },
   done: { status: 204 },
   conflict: { status: 409, body: { message: 'Merge conflict' } },
   moved: { status: 409, body: { message: 'Base branch was modified. Review and try the merge again.' } },
@@ -927,6 +940,53 @@ describe('release-merge', () => {
       assert.doesNotMatch(logged(), /MERGE_CONFLICT/)
       assert.strictEqual(outputs().conflict, undefined)
       assert.deepStrictEqual(written(requests).at(-1), `DELETE ${API.ref(TEMP.main)}`)
+    })
+
+    it('fails with neither branch moved when a merge was made on a commit that is not the tip that was read', async (t) => {
+      // The merge is asked for by the name of the temporary branch. Someone else pushed a commit to
+      // that branch after the action created it, so GitHub made the merge on their commit. Moving
+      // the branch to that merge commit would be a fast-forward, and GitHub would accept it.
+      const intruder = '9999999999999999999999999999999999999999'
+      const onMain = { status: 201, body: mergeCommit(MERGED.main, [intruder, TIP['release/M26.test']]) }
+      const onDevelop = { status: 201, body: mergeCommit(MERGED.develop, [intruder, MERGED.main]) }
+
+      for (const [into, answers, madeBeforeFailing] of [
+        ['main', [onMain], [`POST ${API.refs}`, `POST ${API.merges}`, `DELETE ${API.ref(TEMP.main)}`]],
+        ['develop', [MERGE.main, onDevelop], TEMP_ONLY],
+      ]) {
+        const { github, requests } = await octokitFor(repositoryWith({ merges: answers }))
+        const { core, outputs, logged } = await coreWithOutputs(t)
+        const label = into === 'main' ? 'release/M26\\.test' : 'main'
+
+        await assert.rejects(
+          runMerge({ github, core, env: mergeEnv() }),
+          new RegExp(
+            `The merge of ${label} into ${into} was made on 9999999, not on ${TIP[into].slice(0, 7)}, the commit that ${into} was read at: ` +
+              `the temporary branch release-merge/77-1/${into} received a commit after this step created it\\. ` +
+              'Nothing was merged: main and develop are as they were\\. Run this step again\\.'
+          ),
+          into
+        )
+
+        // No branch is moved, and every temporary branch is deleted.
+        assert.deepStrictEqual(movesAsked(requests), [], into)
+        assert.deepStrictEqual(written(requests), madeBeforeFailing, into)
+        assert.doesNotMatch(logged(), /MERGE_CONFLICT/, into)
+        assert.strictEqual(outputs().conflict, undefined, into)
+      }
+    })
+
+    it('fails with neither branch moved when the answer to a merge does not name the commit that it was made on', async (t) => {
+      const { github, requests } = await octokitFor(repositoryWith({ merges: [{ status: 201, body: { sha: MERGED.main } }] }))
+      const { core } = await coreWithOutputs(t)
+
+      await assert.rejects(
+        runMerge({ github, core, env: mergeEnv() }),
+        /GitHub's answer to the merge of release\/M26\.test into main does not name the commit that the merge was made on, so this step cannot confirm that it was made on bbbbbbb, the commit that main was read at\. Nothing was merged: main and develop are as they were\. Run this step again\./
+      )
+
+      assert.deepStrictEqual(movesAsked(requests), [])
+      assert.deepStrictEqual(written(requests), [`POST ${API.refs}`, `POST ${API.merges}`, `DELETE ${API.ref(TEMP.main)}`])
     })
 
     it('fails with neither branch moved, naming the branch that received a commit, and says to run again', async (t) => {

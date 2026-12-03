@@ -82,6 +82,12 @@ every update or none. Each branch moves from the tip its merge was made on to th
 fast-forward. A branch that received a commit in the meantime is no longer at that tip: GitHub
 refuses the update, neither branch moves, and the step fails with a message to run it again.
 
+The merge endpoint takes the temporary branch by name. A commit that someone else pushes to that
+branch before the merge would end up under the merge commit, and the update would carry it to the
+base. So the step checks that each merge commit was made on the tip the action read: its first
+parent is that tip. When it is not, the step fails before it moves a branch, with a message to run
+it again.
+
 GitHub's answer to an update it does not make gives no reason for a branch that moved, so the step
 reads the two branches again before it fails, and the message says what it found:
 

@@ -424,6 +424,17 @@ async function deleteTempBranches({ github, core, owner, repo, names }) {
 }
 
 /**
+ * A commit hash as a message shows it: its first seven characters.
+ *
+ * @param {string} sha The commit hash.
+ *
+ * @returns {string} The short hash.
+ */
+function shortSha(sha) {
+  return sha.slice(0, 7)
+}
+
+/**
  * Makes one merge commit, on a temporary branch that starts at the tip of `into`, the branch that
  * the merge is for. This function does not write `into`: moveBranches moves it to the merge commit
  * once every merge is made.
@@ -435,6 +446,9 @@ async function deleteTempBranches({ github, core, owner, repo, names }) {
  * runMerge checks first whether `tip` already holds `head`, and makes no temporary branch when it
  * does. The endpoint answers 204 in that case, and this function also reads a 204 as nothing to
  * merge.
+ *
+ * The endpoint takes the temporary branch by name, so the merge is made on whatever commit that
+ * branch points at. The function checks that this commit is `tip`, and throws when it is not.
  *
  * @param {object} options
  * @param {object} options.github        The Octokit github-script supplies.
@@ -453,7 +467,7 @@ async function deleteTempBranches({ github, core, owner, repo, names }) {
  * @param {string} options.nothingMerged The sentence that closes a failure message. It says that
  *                                       the base and develop were not written.
  *
- * @throws {Error} When the merge conflicts or GitHub refuses it.
+ * @throws {Error} When the merge conflicts, GitHub refuses it, or it was not made on `tip`.
  *
  * @returns {Promise<{merged: boolean, sha: string}>} Whether a merge commit was made, and the commit
  *          that `into` should point at: the merge commit, or `tip` when there was nothing to merge.
@@ -477,6 +491,26 @@ async function mergeInto({ github, core, owner, repo, into, tempBranch, tip, hea
     core.info(`${into} already has ${label}: nothing to merge.`)
 
     return { merged: false, sha: tip }
+  }
+
+  // The first parent of the merge commit is the commit that the merge was made on. Anyone who can
+  // push to the repository can push to the temporary branch before the merge. The merge commit then
+  // descends from their commit and from `tip`, so the update at the end, which only checks that
+  // `into` is still at `tip`, would move `into` to it and carry their commit along.
+  const madeOn = response.data.parents?.[0]?.sha
+  if (madeOn === undefined) {
+    throw new Error(
+      `GitHub's answer to the merge of ${label} into ${into} does not name the commit that the merge was made on, ` +
+        `so this step cannot confirm that it was made on ${shortSha(tip)}, the commit that ${into} was read at. ` +
+        `${nothingMerged} Run this step again.`
+    )
+  }
+  if (madeOn !== tip) {
+    throw new Error(
+      `The merge of ${label} into ${into} was made on ${shortSha(madeOn)}, not on ${shortSha(tip)}, the commit that ` +
+        `${into} was read at: the temporary branch ${tempBranch} received a commit after this step created it. ` +
+        `${nothingMerged} Run this step again.`
+    )
   }
 
   return { merged: true, sha: response.data.sha }
@@ -608,7 +642,6 @@ async function moveBranches({ github, core, owner, repo, moves, nothingMerged })
   const plural = names.length > 1
   const branchList = names.join(' and ')
   const branchListTogether = plural ? `${branchList} together` : branchList
-  const shortSha = (sha) => sha.slice(0, 7)
   const states = await readBranchStates({ github, owner, repo, moves })
 
   // The request failed, and GitHub applied the update: the connection was lost after that. A
