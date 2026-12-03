@@ -753,12 +753,19 @@ async function runMerge({ github, core, env }) {
   // then the base into develop. The instruction is the same for a conflict in either merge, and for
   // a hotfix cut from the base as for a release cut from develop. The next run then finds each
   // branch holding what would be merged into it.
+  //
+  // The merge by hand marks the pull request of the release branch as merged. A repository with
+  // "Automatically delete head branches" on then deletes the release branch, and a run started on
+  // that branch has nothing to start on. So the instruction says to restore the branch first.
+  const restore =
+    `If GitHub then deletes ${branch}, because its pull request is marked as merged, restore the branch ` +
+    'on the pull request.'
   const howToResolve =
     develop === null
-      ? `Merge ${branch} into ${base} by hand, resolve the conflict and push. Then run this step again: ` +
-        'it finds the merge done and goes on with the release.'
+      ? `Merge ${branch} into ${base} by hand, resolve the conflict and push. ${restore} Then run this step ` +
+        'again: it finds the merge done and goes on with the release.'
       : `Merge ${branch} into ${base} by hand, then ${base} into ${develop}, resolve the conflict and push ` +
-        'both branches. Then run this step again: it finds the merges done and goes on with the release.'
+        `both branches. ${restore} Then run this step again: it finds the merges done and goes on with the release.`
   const tempPrefix = `release-merge/${env.GITHUB_RUN_ID}-${env.GITHUB_RUN_ATTEMPT}`
   const tempBranches = []
   const mergeOnTempBranch = async ({ into, tip, head, message, label, headIsNew = false }) => {

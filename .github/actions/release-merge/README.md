@@ -135,7 +135,8 @@ To resolve it, merge the release by hand, in the order of a release that is merg
 1. Merge the release branch into the base.
 2. Merge the base into develop.
 3. Resolve the conflict where it shows, and push both branches.
-4. Run the step again.
+4. If GitHub deleted the release branch after the push, restore it on its pull request.
+5. Run the step again.
 
 The next run finds the release on both branches and merges nothing. It goes on with the release,
 and the caller builds and publishes the commit that the merge by hand left on the base. The steps
@@ -151,6 +152,13 @@ of the release branch on the base, so the next run would merge the branch again.
 If step 2 merged the release branch into develop, not the base, the next run merges the base into
 develop itself.
 
+Step 4 is for a repository that has "Automatically delete head branches" on. The push marks the
+pull request of the release branch as merged, and GitHub then deletes the branch. A run that is
+started on the release branch, as a deploy from the release dashboard is, has no branch to start
+on. Click **Restore branch** on the pull request
+([GitHub docs](https://docs.github.com/en/repositories/configuring-branches-and-merges-in-your-repository/managing-branches-in-your-repository/deleting-and-restoring-branches-in-a-pull-request)):
+the branch comes back at its last commit.
+
 Between the push and the next run, the base holds the release with no tag and no build. Run the
 step again right after the push.
 
@@ -158,9 +166,10 @@ The log carries this line, on one line:
 
 ```
 MERGE_CONFLICT: merging main into develop conflicted. Merge release/M26.test into main by hand,
-then main into develop, resolve the conflict and push both branches. Then run this step again: it
-finds the merges done and goes on with the release. Nothing was merged: main and develop are as
-they were.
+then main into develop, resolve the conflict and push both branches. If GitHub then deletes
+release/M26.test, because its pull request is marked as merged, restore the branch on the pull
+request. Then run this step again: it finds the merges done and goes on with the release. Nothing
+was merged: main and develop are as they were.
 ```
 
 and the `conflict` output names the branch. The [release

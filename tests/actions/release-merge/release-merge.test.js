@@ -863,15 +863,16 @@ describe('release-merge', () => {
 
       await assert.rejects(
         runMerge({ github, core, env: mergeEnv() }),
-        /release\/M26\.test into main stopped on a conflict\. Merge release\/M26\.test into main by hand, then main into develop, resolve the conflict and push both branches\. Then run this step again: it finds the merges done and goes on with the release\. Nothing was merged: main and develop are as they were\./
+        /release\/M26\.test into main stopped on a conflict\. Merge release\/M26\.test into main by hand, then main into develop, resolve the conflict and push both branches\. If GitHub then deletes release\/M26\.test, because its pull request is marked as merged, restore the branch on the pull request\. Then run this step again: it finds the merges done and goes on with the release\. Nothing was merged: main and develop are as they were\./
       )
 
       // The marker opens a line of its own: that is what the dashboard's detector anchors on. The
       // instruction is the order of a release merged by hand: the release branch into main, then
-      // main into develop.
+      // main into develop. It also says to restore the release branch when GitHub deletes it, which
+      // a repository that deletes the branch of a merged pull request does after the merge by hand.
       assert.match(
         logged(),
-        /^MERGE_CONFLICT: merging release\/M26\.test into main conflicted\. Merge release\/M26\.test into main by hand, then main into develop, resolve the conflict and push both branches\. Then run this step again: it finds the merges done and goes on with the release\. Nothing was merged: main and develop are as they were\.$/m
+        /^MERGE_CONFLICT: merging release\/M26\.test into main conflicted\. Merge release\/M26\.test into main by hand, then main into develop, resolve the conflict and push both branches\. If GitHub then deletes release\/M26\.test, because its pull request is marked as merged, restore the branch on the pull request\. Then run this step again: it finds the merges done and goes on with the release\. Nothing was merged: main and develop are as they were\.$/m
       )
       assert.strictEqual(outputs().conflict, 'main')
       // The merge into develop was never tried, and the one temporary branch was deleted.
@@ -884,7 +885,7 @@ describe('release-merge', () => {
 
       await assert.rejects(
         runMerge({ github, core, env: mergeEnv() }),
-        /main into develop stopped on a conflict\. Merge release\/M26\.test into main by hand, then main into develop, resolve the conflict and push both branches\. Then run this step again: it finds the merges done and goes on with the release\. Nothing was merged: main and develop are as they were\./
+        /main into develop stopped on a conflict\. Merge release\/M26\.test into main by hand, then main into develop, resolve the conflict and push both branches\. If GitHub then deletes release\/M26\.test, because its pull request is marked as merged, restore the branch on the pull request\. Then run this step again: it finds the merges done and goes on with the release\. Nothing was merged: main and develop are as they were\./
       )
 
       // The instruction is the same as for a conflict on main: the release branch into main first,
@@ -892,7 +893,7 @@ describe('release-merge', () => {
       // a commit that only main has.
       assert.match(
         logged(),
-        /^MERGE_CONFLICT: merging main into develop conflicted\. Merge release\/M26\.test into main by hand, then main into develop, resolve the conflict and push both branches\. Then run this step again: it finds the merges done and goes on with the release\. Nothing was merged: main and develop are as they were\.$/m
+        /^MERGE_CONFLICT: merging main into develop conflicted\. Merge release\/M26\.test into main by hand, then main into develop, resolve the conflict and push both branches\. If GitHub then deletes release\/M26\.test, because its pull request is marked as merged, restore the branch on the pull request\. Then run this step again: it finds the merges done and goes on with the release\. Nothing was merged: main and develop are as they were\.$/m
       )
       assert.strictEqual(outputs().conflict, 'develop')
       // The merge for main was made on its temporary branch only. The action never asks GitHub to
@@ -909,7 +910,7 @@ describe('release-merge', () => {
       await assert.rejects(runMerge({ github, core, env: mergeEnv({ INPUT_DEVELOP_BRANCH: '' }) }), /Nothing was merged: main is as it was\./)
       assert.match(
         logged(),
-        /^MERGE_CONFLICT: merging release\/M26\.test into main conflicted\. Merge release\/M26\.test into main by hand, resolve the conflict and push\. Then run this step again: it finds the merge done and goes on with the release\. Nothing was merged: main is as it was\.$/m
+        /^MERGE_CONFLICT: merging release\/M26\.test into main conflicted\. Merge release\/M26\.test into main by hand, resolve the conflict and push\. If GitHub then deletes release\/M26\.test, because its pull request is marked as merged, restore the branch on the pull request\. Then run this step again: it finds the merge done and goes on with the release\. Nothing was merged: main is as it was\.$/m
       )
       assert.doesNotMatch(logged(), /develop/)
     })
