@@ -51,8 +51,9 @@ In this order, stopping at the first failure:
 3. Makes the merge of the release branch into the base branch, a merge commit `Merge release/… into
    main` (or `into master`), on a temporary branch: the base is not written yet. When the base
    already holds the branch, a retry, nothing is merged: the commit to build is then the one the
-   tag points at when the version is already published, and otherwise the base's tip, which has to
-   be the commit that merged the branch. A base that has moved on since, by any commit, is refused.
+   tag points at when the version is already published, and otherwise the base's tip. That tip has
+   to be the commit that merged the branch, or the branch's own tip when the base was
+   fast-forwarded to it. A base that has moved on since, by any commit, is refused.
    See [Versions it refuses](#versions-it-refuses).
 4. Makes the merge of that **merged commit** into develop, a merge commit `Merge main back into
    develop (release/…)`, on a second temporary branch. The base branch rather than the release
@@ -109,13 +110,13 @@ does:
 - A branch that already holds the other has nothing to merge. The action asks GitHub that before it
   makes the temporary branch, so a run that finds both branches that way writes nothing: no temporary
   branch, no merge, no update. What the caller then builds and publishes is the commit the tag
-  points at, or the base's tip when there is no tag yet, which has to be the commit that merged
-  the branch; see [Versions it refuses](#versions-it-refuses).
+  points at, or the base's tip when there is no tag yet. That tip has to be the commit that merged
+  the branch, or the branch's own tip; see [Versions it refuses](#versions-it-refuses).
 - A version already published counts as a retry only when its tag contains the release branch,
   that is, when it was published from this branch. See [Versions it refuses](#versions-it-refuses).
   release-publish then skips the release.
-- A conflict resolved by hand, then pushed, is not found again: the branch then holds the release
-  branch, and the next run goes on from there. The one case that takes a second merge by hand is in
+- A conflict resolved by hand, then pushed, is not found again. The base and develop then hold the
+  release, and the next run goes on from there. See
   [When a merge conflicts](#when-a-merge-conflicts).
 - A release that is on the base and not on develop, which a deploy stopped by a conflict left
   before the two merges were written together, gets the merge it lacks: only develop moves.
@@ -129,24 +130,36 @@ GitHub refuses the merge and the step fails with the branch named. Neither the b
 written, whichever merge conflicted: a conflict merging the base into develop does not leave the
 release on the base.
 
-To resolve it, merge the release branch into the branch named, by hand, resolve the conflict, push,
-and run the step again. That is the release branch for a conflict on develop too: the base does not
-hold the release yet, so there is nothing else to merge from. The next run finds the release
-branch in the branch resolved by hand, with nothing left to conflict on. The API does not say which
-files conflict; the merge done by hand shows them.
+To resolve it, merge the release by hand, in the order of a release that is merged by hand:
 
-A conflict on develop can also be with a commit the base has and develop lacks, a hotfix that never
-went back to develop. Merging the release branch into develop then shows no conflict, and the next
-run stops on develop again: merge the base into develop as well, resolve, push, and run the step
-again. The line for develop says both steps.
+1. Merge the release branch into the base.
+2. Merge the base into develop.
+3. Resolve the conflict where it shows, and push both branches.
+4. Run the step again.
+
+The next run finds the release on both branches and merges nothing. It goes on with the release,
+and the caller builds and publishes the commit that the merge by hand left on the base. The steps
+are the same for a conflict on the base and for a conflict on develop. They are also the same for a
+hotfix cut from the base and for a release cut from develop. The API does not say which files
+conflict; the merge done by hand shows them.
+
+The merge into the base can be a merge commit or a fast-forward. A fast-forward is what git does
+for a hotfix branch that is directly ahead of the base. A squash or a rebase does not put the
+commits of the release branch on the base, so the next run would merge the branch again.
+
+If step 2 merged the release branch into develop, not the base, the next run merges the base into
+develop itself.
+
+Between the push and the next run, the base holds the release with no tag and no build. Run the
+step again right after the push.
 
 The log carries this line, on one line:
 
 ```
-MERGE_CONFLICT: merging main into develop conflicted. Merge release/M26.test into develop by hand,
-resolve the conflict and push, then run this step again. If develop already holds release/M26.test,
-the conflict is with a commit of main that develop lacks: merge main into develop as well. Nothing
-was merged: main and develop are as they were.
+MERGE_CONFLICT: merging main into develop conflicted. Merge release/M26.test into main by hand,
+then main into develop, resolve the conflict and push both branches. Then run this step again: it
+finds the merges done and goes on with the release. Nothing was merged: main and develop are as
+they were.
 ```
 
 and the `conflict` output names the branch. The [release
@@ -190,9 +203,10 @@ other reason. The message says which, and whether running the step again is enou
   failed after the deploy, then another release or a commit pushed straight to the base, then a
   retry of this one would build those changes and publish them under this version: a deploy skips
   the tag it finds on wordpress.org and zips the current trunk, and release-publish tags whatever
-  commit it is given. So when the version has no tag yet, the base's tip has to be the commit that
-  merged the branch, the merge commit whose second parent is the branch's tip; a tip that is any
-  other commit, bump or not, is refused. Finish this release by hand at the commit that merged the
+  commit it is given. So when the version has no tag yet, the base's tip has to be one of two
+  commits: the commit that merged the branch (the merge commit whose second parent is the branch's
+  tip), or the branch's own tip, when the base was fast-forwarded to it. A tip that is any other
+  commit, bump or not, is refused. Finish this release by hand at the commit that merged the
   branch into the base, or release another version. A version already published is not refused
   (the `already-published` output says so, for the caller's own steps):
   its retry builds the commit the tag points at, what was published, and deploy and publish skip

@@ -448,8 +448,8 @@ async function deleteTempBranches({ github, core, owner, repo, names }) {
  * @param {string} options.head          What is merged: a commit hash.
  * @param {string} options.message       The merge commit message.
  * @param {string} options.label         How to name `head` in the log, e.g. `release/M26.test`.
- * @param {string} options.branch        The release branch. On a conflict in either merge, the
- *                                       message tells a person to merge this branch into `into`.
+ * @param {string} options.howToResolve  The sentences that tell a person how to resolve a
+ *                                       conflict by hand. They are the same for either merge.
  * @param {string} options.nothingMerged The sentence that closes a failure message. It says that
  *                                       the base and develop were not written.
  *
@@ -458,23 +458,12 @@ async function deleteTempBranches({ github, core, owner, repo, names }) {
  * @returns {Promise<{merged: boolean, sha: string}>} Whether a merge commit was made, and the commit
  *          that `into` should point at: the merge commit, or `tip` when there was nothing to merge.
  */
-async function mergeInto({ github, core, owner, repo, into, tempBranch, tip, head, message, label, branch, nothingMerged }) {
+async function mergeInto({ github, core, owner, repo, into, tempBranch, tip, head, message, label, howToResolve, nothingMerged }) {
   let response
   try {
     response = await github.rest.repos.merge({ owner, repo, base: tempBranch, head, commit_message: message })
   } catch (error) {
     if (isConflict(error)) {
-      // The merge into develop takes the base, not the release branch, so it can also conflict
-      // with a commit that only the base has. In that case, merging the release branch into
-      // develop by hand shows no conflict, and the next run stops on this line again. The second
-      // sentence tells the reader to merge the base into develop as well.
-      const howToResolve =
-        `Merge ${branch} into ${into} by hand, resolve the conflict and push, then run this step again.` +
-        (label === branch
-          ? ''
-          : ` If ${into} already holds ${branch}, the conflict is with a commit of ${label} that ${into} lacks: ` +
-            `merge ${label} into ${into} as well.`)
-
       // core.info prints a plain line: the marker has to open an output line to count, see the README.
       core.setOutput('conflict', into)
       core.info(`MERGE_CONFLICT: merging ${label} into ${into} conflicted. ${howToResolve} ${nothingMerged}`)
@@ -760,6 +749,16 @@ async function runMerge({ github, core, env }) {
   // the run id and the attempt, so two runs never share a temporary branch. From here on, a failure
   // message closes with this sentence when the base and develop are where they were.
   const nothingMerged = `Nothing was merged: ${develop === null ? `${base} is as it was` : `${base} and ${develop} are as they were`}.`
+  // A conflict is resolved the way a release is merged by hand: the release branch into the base,
+  // then the base into develop. The instruction is the same for a conflict in either merge, and for
+  // a hotfix cut from the base as for a release cut from develop. The next run then finds each
+  // branch holding what would be merged into it.
+  const howToResolve =
+    develop === null
+      ? `Merge ${branch} into ${base} by hand, resolve the conflict and push. Then run this step again: ` +
+        'it finds the merge done and goes on with the release.'
+      : `Merge ${branch} into ${base} by hand, then ${base} into ${develop}, resolve the conflict and push ` +
+        'both branches. Then run this step again: it finds the merges done and goes on with the release.'
   const tempPrefix = `release-merge/${env.GITHUB_RUN_ID}-${env.GITHUB_RUN_ATTEMPT}`
   const tempBranches = []
   const mergeOnTempBranch = async ({ into, tip, head, message, label, headIsNew = false }) => {
@@ -777,7 +776,7 @@ async function runMerge({ github, core, env }) {
     await createTempBranch({ github, owner, repo, name: tempBranch, sha: tip, nothingMerged })
     tempBranches.push(tempBranch)
 
-    return mergeInto({ github, core, owner, repo, into, tempBranch, tip, head, message, label, branch, nothingMerged })
+    return mergeInto({ github, core, owner, repo, into, tempBranch, tip, head, message, label, howToResolve, nothingMerged })
   }
 
   let mergedBase
@@ -801,12 +800,19 @@ async function runMerge({ github, core, env }) {
     // caller's deploy and publish each skip what they find done. So when the version is already
     // published, the retry builds the commit the tag was made from, what was published, and the base
     // moving on changes nothing; when it is not, the tip has to be the commit that merged the branch.
+    //
+    // A base that was fast-forwarded to the release branch has no merge commit: its tip is the
+    // branch's tip. That is what a merge by hand leaves for a hotfix cut from the base, and that tip
+    // holds nothing but the release, so the retry builds it.
     baseSha = baseMerge.sha
     if (!mergedBase) {
       if (tagged) {
         baseSha = tagSha
         core.info(`${version} builds at ${tagSha}, the commit it was published from.`)
-      } else if (!(await commitMergesBranch({ github, owner, repo, branch, ref: branchSha, sha: baseTip }))) {
+      } else if (
+        baseTip !== branchSha &&
+        !(await commitMergesBranch({ github, owner, repo, branch, ref: branchSha, sha: baseTip }))
+      ) {
         throw new Error(
           `${base} already had ${branch} and has moved on since: its tip ${baseTip} is not the commit that merged ` +
             `${branch}, so a build from it would publish other changes under ${version}. There is nothing left ` +

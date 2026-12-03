@@ -37,8 +37,8 @@ inputs:
       whose tag already exists, unless that tag's release was published from this branch, which makes
       the run a retry. On a retry nothing is merged, and the commit the caller then builds and
       publishes is the one the tag points at, or, before the tag exists, the base's tip, which has to
-      be the commit that merged the branch. The release itself is published by release-publish, after
-      this action.
+      be the commit that merged the branch or the branch's own tip. The release itself is published
+      by release-publish, after this action.
     required: true
   base-branch:
     description: 'The branch the release is merged into: `main`, or `master` where that is the name.'

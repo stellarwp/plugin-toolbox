@@ -717,6 +717,26 @@ describe('release-merge', () => {
       assert.strictEqual(outputs()['base-sha'], MERGED.main)
     })
 
+    it('goes on with an unpublished retry whose base was fast-forwarded to the release branch', async (t) => {
+      // What a merge by hand leaves for a hotfix cut from main: git moves main to the branch's tip
+      // with no merge commit. That tip holds nothing but the release, so the retry builds it, and
+      // no commit is read to look for a merge.
+      const tip = TIP['release/M26.test']
+      const { github, requests } = await octokitFor(
+        repositoryWith({
+          extra: [{ method: 'GET', path: API.compare(tip), body: { status: 'identical' } }, holds(TIP.develop)],
+        }).map((rule) => (rule.path === API.branch('main') ? { ...rule, body: { name: 'main', commit: { sha: tip } } } : rule))
+      )
+      const { core, outputs, logged } = await coreWithOutputs(t)
+
+      await runMerge({ github, core, env: mergeEnv() })
+
+      assert.match(logged(), /main already has release\/M26\.test: nothing to merge/)
+      assert.strictEqual(outputs()['base-sha'], tip)
+      assert.ok(!requested(requests).some((line) => line.startsWith(`GET ${API.commit('')}`)), requested(requests).join('\n'))
+      assert.deepStrictEqual(written(requests), [])
+    })
+
     it('refuses an unpublished retry once the base has moved on, bump or not, so other changes are not published under this version', async (t) => {
       // 4.17.0 reached the deploy but its publish failed, and main moved on since: another release
       // was merged, or a commit was pushed straight to main. The caller's deploy would skip the
@@ -843,13 +863,16 @@ describe('release-merge', () => {
 
       await assert.rejects(
         runMerge({ github, core, env: mergeEnv() }),
-        /release\/M26\.test into main stopped on a conflict\. Merge release\/M26\.test into main by hand, resolve the conflict and push, then run this step again\. Nothing was merged: main and develop are as they were\./
+        /release\/M26\.test into main stopped on a conflict\. Merge release\/M26\.test into main by hand, then main into develop, resolve the conflict and push both branches\. Then run this step again: it finds the merges done and goes on with the release\. Nothing was merged: main and develop are as they were\./
       )
 
-      // The marker opens a line of its own: that is what the dashboard's detector anchors on.
-      assert.match(logged(), /^MERGE_CONFLICT: merging release\/M26\.test into main conflicted\. Merge release\/M26\.test into main by hand.*main and develop are as they were\.$/m)
-      // The release branch itself is what was merged, so there is no other branch to merge by hand.
-      assert.doesNotMatch(logged(), /already holds/)
+      // The marker opens a line of its own: that is what the dashboard's detector anchors on. The
+      // instruction is the order of a release merged by hand: the release branch into main, then
+      // main into develop.
+      assert.match(
+        logged(),
+        /^MERGE_CONFLICT: merging release\/M26\.test into main conflicted\. Merge release\/M26\.test into main by hand, then main into develop, resolve the conflict and push both branches\. Then run this step again: it finds the merges done and goes on with the release\. Nothing was merged: main and develop are as they were\.$/m
+      )
       assert.strictEqual(outputs().conflict, 'main')
       // The merge into develop was never tried, and the one temporary branch was deleted.
       assert.deepStrictEqual(written(requests), [`POST ${API.refs}`, `POST ${API.merges}`, `DELETE ${API.ref(TEMP.main)}`])
@@ -861,14 +884,15 @@ describe('release-merge', () => {
 
       await assert.rejects(
         runMerge({ github, core, env: mergeEnv() }),
-        /main into develop stopped on a conflict\. Merge release\/M26\.test into develop by hand, resolve the conflict and push, then run this step again\. If develop already holds release\/M26\.test, the conflict is with a commit of main that develop lacks: merge main into develop as well\. Nothing was merged: main and develop are as they were\./
+        /main into develop stopped on a conflict\. Merge release\/M26\.test into main by hand, then main into develop, resolve the conflict and push both branches\. Then run this step again: it finds the merges done and goes on with the release\. Nothing was merged: main and develop are as they were\./
       )
 
-      // The merge into develop can conflict with a commit that only main has. In that case, merging
-      // the release branch by hand shows no conflict, so the line also says what to do next.
+      // The instruction is the same as for a conflict on main: the release branch into main first,
+      // then main into develop. The merge of main into develop shows every conflict, also one with
+      // a commit that only main has.
       assert.match(
         logged(),
-        /^MERGE_CONFLICT: merging main into develop conflicted\. Merge release\/M26\.test into develop by hand, resolve the conflict and push, then run this step again\. If develop already holds release\/M26\.test, the conflict is with a commit of main that develop lacks: merge main into develop as well\. Nothing was merged: main and develop are as they were\.$/m
+        /^MERGE_CONFLICT: merging main into develop conflicted\. Merge release\/M26\.test into main by hand, then main into develop, resolve the conflict and push both branches\. Then run this step again: it finds the merges done and goes on with the release\. Nothing was merged: main and develop are as they were\.$/m
       )
       assert.strictEqual(outputs().conflict, 'develop')
       // The merge for main was made on its temporary branch only. The action never asks GitHub to
@@ -878,12 +902,16 @@ describe('release-merge', () => {
       assert.ok(!requested(requests).includes(`GET ${API.repository}`), requested(requests).join('\n'))
     })
 
-    it('names only the base as unchanged when there is no develop branch', async (t) => {
+    it('names only the base, in the instruction and as unchanged, when there is no develop branch', async (t) => {
       const { github } = await octokitFor(repositoryWith({ branches: ['release/M26.test', 'main'], merges: [MERGE.conflict] }))
       const { core, logged } = await coreWithOutputs(t)
 
       await assert.rejects(runMerge({ github, core, env: mergeEnv({ INPUT_DEVELOP_BRANCH: '' }) }), /Nothing was merged: main is as it was\./)
-      assert.match(logged(), /^MERGE_CONFLICT: .*Nothing was merged: main is as it was\.$/m)
+      assert.match(
+        logged(),
+        /^MERGE_CONFLICT: merging release\/M26\.test into main conflicted\. Merge release\/M26\.test into main by hand, resolve the conflict and push\. Then run this step again: it finds the merge done and goes on with the release\. Nothing was merged: main is as it was\.$/m
+      )
+      assert.doesNotMatch(logged(), /develop/)
     })
 
     it('fails without the marker when GitHub refuses a merge for any other reason', async (t) => {
