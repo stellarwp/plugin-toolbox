@@ -84,13 +84,14 @@ refuses the update, neither branch moves, and the step fails with a message to r
 GitHub's answer to an update it does not make gives no reason for a branch that moved, so the step
 reads the two branches again before it fails, and the message says what it found:
 
-- A branch received a commit. The message names it. Run the step again.
+- A branch received a commit before the update, and neither holds its merge commit. The message
+  names the branch. Run the step again.
 - Both branches are where they were. A rule or the token refused the update, and GitHub's answer
   names it, such as a base branch that only takes pull requests. Change that first.
-- Both branches hold their merge commits. The request failed after GitHub applied it: the step
-  warns and goes on.
-- One of them could not be read, or holds its merge commit while the other does not. The message
-  says what each one holds, to check by hand.
+- Both branches hold their merge commits, at their tip or under a commit that reached them since.
+  The request failed after GitHub applied it: the step warns and goes on.
+- One of them could not be read or compared with its merge commit, or holds it while the other
+  does not. The message says what each one holds, to check by hand.
 
 The scratch branches are deleted when the step ends, whatever it did. One that could not be deleted
 is a warning in the log; a run cancelled in the few seconds they exist can leave them too. Nothing

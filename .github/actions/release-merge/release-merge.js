@@ -506,10 +506,15 @@ function failureOf(error) {
 }
 
 /**
- * Reads where the branches of a failed update are now.
+ * Reads where the branches of a failed update are now, and whether each holds its merge commit.
  *
  * GitHub's answer does not say: a branch that moved gets the same "Something went wrong" as a
  * failure on GitHub's side, and a request that got no answer may have been applied.
+ *
+ * A tip that is neither the one the merge was made on nor the merge commit is compared with the
+ * merge commit. A tip that descends from it means the update was applied and the branch received a
+ * commit afterwards; read as "the branch moved before the update", the message would say nothing
+ * was merged about a branch that holds the release.
  *
  * @param {object}   options
  * @param {object}   options.github The Octokit github-script supplies.
@@ -517,19 +522,24 @@ function failureOf(error) {
  * @param {string}   options.repo   The repository name.
  * @param {object[]} options.moves  `{branch, from, to}` per branch.
  *
- * @returns {Promise<object[]>} Each move with `now`: the branch's tip, or null when it could not
- *          be read.
+ * @returns {Promise<object[]>} Each move with `now`, the branch's tip or null when it could not be
+ *          read, and `holds`: whether that tip is the merge commit or descends from it, or null
+ *          when that could not be found out.
  */
 async function tipsAfter({ github, owner, repo, moves }) {
   const tips = []
   for (const move of moves) {
     let now = null
+    let holds = null
     try {
       now = (await github.rest.repos.getBranch({ owner, repo, branch: move.branch })).data.commit.sha
+      holds =
+        now === move.to ||
+        (now !== move.from && (await commitContainsBranch({ github, owner, repo, branch: move.branch, ref: move.to, sha: now })))
     } catch {
-      // Left as null: the message says the branch could not be read.
+      // Left as null: the message says what could not be read or compared.
     }
-    tips.push({ ...move, now })
+    tips.push({ ...move, now, holds })
   }
 
   return tips
@@ -585,8 +595,9 @@ async function moveBranches({ github, core, owner, repo, moves, unchanged }) {
   const short = (sha) => sha.slice(0, 7)
   const tips = await tipsAfter({ github, owner, repo, moves })
 
-  // The request failed and the update went through: a connection lost after GitHub applied it.
-  if (tips.every(({ now, to }) => now === to)) {
+  // The request failed and the update went through: a connection lost after GitHub applied it. A
+  // branch that received a commit since then holds its merge commit too.
+  if (tips.every(({ holds }) => holds === true)) {
     core.warning(
       `Moving ${both} failed (${failure}), but the update was applied: ` +
         `${several ? `${names.join(' and ')} hold their merge commits` : `${names[0]} holds its merge commit`}.`
@@ -595,14 +606,18 @@ async function moveBranches({ github, core, owner, repo, moves, unchanged }) {
     return
   }
 
-  // A branch that could not be read, or one at its merge commit while another is not.
-  if (tips.some(({ now, to }) => now === null || now === to)) {
-    const found = tips.map(({ branch, now, to }) => {
+  // A branch that could not be read or compared, or one that holds its merge commit while another
+  // does not.
+  if (tips.some(({ holds }) => holds !== false)) {
+    const found = tips.map(({ branch, now, holds }) => {
       if (now === null) {
         return `${branch} could not be read`
       }
+      if (holds === null) {
+        return `${branch} is at ${short(now)}, which could not be compared with its merge commit`
+      }
 
-      return now === to ? `${branch} holds its merge commit` : `${branch} is at ${short(now)}`
+      return holds ? `${branch} holds its merge commit` : `${branch} is at ${short(now)}`
     })
 
     throw new Error(
@@ -611,6 +626,8 @@ async function moveBranches({ github, core, owner, repo, moves, unchanged }) {
     )
   }
 
+  // From here on no branch holds its merge commit: that was checked, not taken from the tip being
+  // another commit.
   const moved = tips.filter(({ now, from }) => now !== from)
   if (moved.length > 0) {
     const which = moved
