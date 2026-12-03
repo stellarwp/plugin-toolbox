@@ -1227,7 +1227,15 @@ describe('release-prep', () => {
         commit: 'commit-new',
         files: 'bin/tool.sh\nchangelog.txt\nchangelog/entry.yaml\nlogo.png\nplugin.php',
       })
-      assert.match(summary(), /Committed `commit-` "Prepare release\/M26\.jigglypuff \(4\.17\.0\)" to `release\/M26\.jigglypuff`/)
+      // The commit and the branch are links, as in the summary of the deploy's actions. The files stay
+      // code spans.
+      assert.ok(
+        summary().includes(
+          'Committed [commit-](https://github.com/stellarwp/plugin/commit/commit-new) "Prepare release/M26.jigglypuff (4.17.0)" ' +
+            'to [release/M26.jigglypuff](https://github.com/stellarwp/plugin/tree/release/M26.jigglypuff):'
+        ),
+        summary()
+      )
       assert.match(summary(), /^- `bin\/tool\.sh`\n- `changelog\.txt`\n- `changelog\/entry\.yaml`\n- `logo\.png`\n- `plugin\.php`$/m)
       assert.equal(git(work, 'rev-parse', 'HEAD'), head, 'the checkout itself stays where it was')
     })
@@ -1268,7 +1276,7 @@ describe('release-prep', () => {
 
     it('neither commits nor calls the API when nothing changed, and still succeeds', async (t) => {
       // A retry of the same version finds the branch already prepared.
-      const { core, outputs } = await coreWithOutputs(t)
+      const { core, outputs, summary } = await coreWithOutputs(t)
       const { exec } = await recordedRealExec()
       const { github, requests } = await octokitFor(apiAccepts())
       const work = checkoutOn('release/M26.jigglypuff')
@@ -1277,6 +1285,12 @@ describe('release-prep', () => {
 
       assert.deepEqual(requests, [])
       assert.deepEqual(outputs(), { commit: '', files: '' })
+      assert.ok(
+        summary().includes(
+          'Nothing to commit: [release/M26.jigglypuff](https://github.com/stellarwp/plugin/tree/release/M26.jigglypuff) already holds 4.17.0.'
+        ),
+        summary()
+      )
     })
 
     it('fails when the branch moved after the checkout, without forcing the ref', async (t) => {
