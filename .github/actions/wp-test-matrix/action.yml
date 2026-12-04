@@ -1,0 +1,42 @@
+# Lists the newest WordPress X.Y releases, each at its latest patch, as a JSON array for a test
+# workflow's strategy.matrix. A new WordPress release joins the matrix and the oldest one leaves it
+# without anyone editing a workflow.
+#
+# The logic lives in wp-test-matrix.js, run by actions/github-script, so there is nothing to install
+# and nothing to build.
+name: WordPress test matrix
+description: Lists the newest WordPress X.Y releases, at their latest patch, for a test matrix
+
+inputs:
+  count:
+    description: >-
+      How many X.Y releases to list, newest first: 3 is the latest release and the two before it.
+      Fewer releases offered by api.wordpress.org than asked for fails the step.
+    required: false
+    default: '3'
+
+outputs:
+  versions:
+    description: >-
+      JSON array of full versions, newest first, e.g. `["7.1.5","7.0.9","6.9.12"]`. Read it with
+      fromJSON() in strategy.matrix, and pass each one to setup-slic's wp-version.
+    value: ${{ steps.versions.outputs.versions }}
+
+runs:
+  using: 'composite'
+  steps:
+    - name: List the WordPress releases to test
+      id: versions
+      uses: actions/github-script@v9
+      env:
+        # github-script's require() resolves against the workspace of the repository being built,
+        # not this action's directory, so the path has to be passed in. github.action_path is the
+        # documented expression for it.
+        ACTION_PATH: ${{ github.action_path }}
+        # Read from process.env rather than interpolated into the script, so an input is data and
+        # never part of the program.
+        INPUT_COUNT: ${{ inputs.count }}
+      with:
+        script: |
+          const { runWpTestMatrix } = require(`${process.env.ACTION_PATH}/wp-test-matrix.js`)
+          await runWpTestMatrix({ core, env: process.env })
