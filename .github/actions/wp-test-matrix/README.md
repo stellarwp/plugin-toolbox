@@ -85,7 +85,8 @@ beta or an RC.
 The versions are full patch versions, such as `7.0.9` rather than `7.0`, so setup-slic's
 `wp-version` installs an exact release and the job name says exactly what ran.
 
-The request is tried three times, with a 10-second timeout each. When every attempt fails, or
+The request is tried three times, with a 10-second timeout each, waiting 2 seconds before the
+second attempt and 4 before the third. When every attempt fails, or
 WordPress.org offers fewer releases than `count`, the step fails rather than run a smaller matrix.
 
 ## How it runs

@@ -21,6 +21,20 @@ const LOOKUP_TIMEOUT = 10000
 /** Attempts at the request, so one dropped connection does not fail every test workflow that runs. */
 const ATTEMPTS = 3
 
+/** The wait after a failed attempt, times the attempt's number: 2s, then 4s, so a short outage can pass. */
+const RETRY_DELAY = 2000
+
+/**
+ * Waits before the next attempt.
+ *
+ * @param {number} ms How long to wait, in milliseconds.
+ *
+ * @returns {Promise<void>} Resolves once the time has passed.
+ */
+function wait(ms) {
+  return new Promise((resolve) => setTimeout(resolve, ms))
+}
+
 /**
  * Reads the `count` input.
  *
@@ -73,15 +87,17 @@ function pickVersions(offers, count) {
 }
 
 /**
- * Asks the WordPress.org version check for its offers, trying again after a failure.
+ * Asks the WordPress.org version check for its offers, trying again after a failure. It waits 2s
+ * before the second attempt and 4s before the third, and not at all after the last one.
  *
  * @param {Function} fetchImpl What `fetch` to use; a test passes a stand-in.
+ * @param {Function} sleep     What waits between attempts; a test passes a stand-in.
  *
  * @throws {Error} When every attempt fails.
  *
  * @returns {Promise<object[]>} The offers, or an empty list when the answer has none.
  */
-async function fetchOffers(fetchImpl) {
+async function fetchOffers(fetchImpl, sleep) {
   let lastError
 
   for (let attempt = 1; attempt <= ATTEMPTS; attempt++) {
@@ -94,6 +110,9 @@ async function fetchOffers(fetchImpl) {
       return Array.isArray(body?.offers) ? body.offers : []
     } catch (error) {
       lastError = error
+      if (attempt < ATTEMPTS) {
+        await sleep(attempt * RETRY_DELAY)
+      }
     }
   }
 
@@ -110,14 +129,15 @@ async function fetchOffers(fetchImpl) {
  * @param {object}   options.core      The @actions/core toolkit, for the log, the output and the summary.
  * @param {object}   options.env       The environment the action manifest put its inputs in.
  * @param {Function} options.fetchImpl What `fetch` to use; a test passes a stand-in.
+ * @param {Function} options.sleep     What waits between attempts; a test passes a stand-in.
  *
  * @throws {Error} When `count` is refused, the lookup fails, or WordPress.org offers fewer releases.
  *
  * @returns {Promise<void>} Resolves once the output and the summary are written.
  */
-async function runWpTestMatrix({ core, env, fetchImpl = globalThis.fetch }) {
+async function runWpTestMatrix({ core, env, fetchImpl = globalThis.fetch, sleep = wait }) {
   const count = readCount(env.INPUT_COUNT)
-  const versions = pickVersions(await fetchOffers(fetchImpl), count)
+  const versions = pickVersions(await fetchOffers(fetchImpl, sleep), count)
 
   if (versions.length < count) {
     throw new Error(

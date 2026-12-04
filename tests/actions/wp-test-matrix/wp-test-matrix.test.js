@@ -80,9 +80,16 @@ describe('wp-test-matrix', () => {
   })
 
   describe('runWpTestMatrix', () => {
+    /** The waits between attempts, recorded instead of slept, so the suite stays fast. */
+    let waits
+
     async function run(t, env, fetchImpl) {
       const { core, outputs, summary } = await coreWithOutputs(t)
-      await runWpTestMatrix({ core, env, fetchImpl })
+      waits = []
+      const sleep = async (ms) => {
+        waits.push(ms)
+      }
+      await runWpTestMatrix({ core, env, fetchImpl, sleep })
       return { outputs: outputs(), summary: summary() }
     }
 
@@ -92,6 +99,7 @@ describe('wp-test-matrix', () => {
       const { outputs, summary } = await run(t, { INPUT_COUNT: '3' }, fetchImpl)
 
       assert.deepEqual(calls, [VERSION_CHECK_URL])
+      assert.deepEqual(waits, [])
       assert.equal(outputs.versions, '["7.1.5","7.0.9","6.9.12"]')
       assert.match(summary, /WordPress test matrix: `\["7\.1\.5","7\.0\.9","6\.9\.12"\]`/)
     })
@@ -122,6 +130,21 @@ describe('wp-test-matrix', () => {
 
       assert.equal(calls.length, 3)
       assert.equal(outputs.versions, '["7.1.5"]')
+    })
+
+    it('waits 2s, then 4s, between attempts', async (t) => {
+      const { fetchImpl } = answers({ status: 503 }, { status: 503 }, { offers: OFFERS })
+
+      await run(t, { INPUT_COUNT: '1' }, fetchImpl)
+
+      assert.deepEqual(waits, [2000, 4000])
+    })
+
+    it('does not wait after the last attempt', async (t) => {
+      const { fetchImpl } = answers({ status: 503 })
+
+      await assert.rejects(run(t, { INPUT_COUNT: '1' }, fetchImpl), /failed \(HTTP 503\)/)
+      assert.deepEqual(waits, [2000, 4000])
     })
 
     it('fails once every attempt has failed, naming the last error', async (t) => {
