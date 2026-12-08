@@ -1,8 +1,8 @@
 # release-merge
 
 Merges a release: the release branch into the base branch, then the base branch back into develop,
-through the GitHub API. The two merges are written together or not at all: a conflict in either one
-leaves both branches as they were. **The base branch is `main`, or `master` where that is the
+through the GitHub API. Both branches get their merge, or neither does. If either merge conflicts,
+the base and develop stay as they were. **The base branch is `main`, or `master` where that is the
 repository's name for it**, set with `base-branch`:
 
 ```yaml
@@ -48,20 +48,26 @@ In this order, stopping at the first failure:
    the branch's `.puprc` lists holds the version and, when the version is already tagged, that the
    tag contains the branch: a retry of this release goes on, a tag made from another commit is
    refused.
-3. Makes the merge of the release branch into the base branch, a merge commit `Merge release/… into
-   main` (or `into master`), on a temporary branch: the base is not written yet. When the base
-   already holds the branch, a retry, nothing is merged: the commit to build is then the one the
-   tag points at when the version is already published, and otherwise the base's tip. That tip has
-   to be the commit that merged the branch, or the branch's own tip when the base was
-   fast-forwarded to it. A base that has moved on since, by any commit, is refused.
-   See [Versions it refuses](#versions-it-refuses).
-4. Makes the merge of that **merged commit** into develop, a merge commit `Merge main back into
-   develop (release/…)`, on a second temporary branch. The base branch rather than the release
-   branch, so develop descends from the base and consecutive releases bring one version bump each
-   instead of divergent copies of the same generated lines. Skipped when `develop-branch` is empty,
-   for a repository that has no develop branch.
-5. Moves the base and develop to their merge commits in one update, then deletes the temporary
-   branches. See [Both merges or neither](#both-merges-or-neither).
+3. Merges the release branch into the base branch with the commit message
+   `Merge release/… into main` (or `into master`). The merge is made on a temporary branch, so the
+   base branch itself does not change yet.
+
+   If the base already contains the release branch, the run is a retry and nothing is merged.
+   `base-sha` is then:
+
+   - the commit the tag points at, when the version is already published;
+   - otherwise the base's current tip. That tip has to be the commit that merged the release
+     branch, or the release branch's own tip when the base was fast-forwarded to it. If the base
+     has any other commit on top, the step fails. See [Versions it refuses](#versions-it-refuses).
+4. Merges the commit from step 3 into develop with the commit message
+   `Merge main back into develop (release/…)`. This merge is made on a second temporary branch.
+   Develop gets the base branch rather than the release branch so that develop always contains
+   the base. Each release then adds its version bump to develop once instead of leaving the two
+   branches with separate copies of the same generated lines. A repository without a develop
+   branch leaves `develop-branch` empty, and this step is skipped.
+5. Moves the base and develop to their merge commits in a single update, so GitHub moves both
+   branches or neither. Then deletes the temporary branches. See
+   [Both merges or neither](#both-merges-or-neither).
 
 The merge commit on the base branch is the `base-sha` output: what the caller checks out and builds
 from, and what release-publish tags. GitHub makes both merge commits under the identity of `token`,
@@ -70,42 +76,56 @@ release is one merge commit in the history.
 
 ## Both merges or neither
 
-The merge endpoint has no dry run: it writes the merge commit to the branch it is given. Asked for
-the base and then for develop, a conflict on develop would leave the release on the base with no
-tag and no build, and a hotfix branch cut from the base in that window would ship it.
+The merge endpoint has no dry run. It writes the merge commit straight to the branch it is given.
+If the action merged into the base and then into develop, a conflict on develop would leave the
+release on the base with no tag and no build. A hotfix branch cut from the base before the
+conflict was resolved would ship the release.
 
-So each merge is made on a temporary branch, created at the tip the action read:
-`release-merge/<run id>-<attempt>/main` and `release-merge/<run id>-<attempt>/develop`. Only when
-both merge commits exist do the branches move, with the GraphQL mutation
-[`updateRefs`](https://docs.github.com/en/graphql/reference/git#mutation-updaterefs), which applies
-every update or none. Each branch moves from the tip its merge was made on to the merge commit, a
-fast-forward. A branch that received a commit in the meantime is no longer at that tip: GitHub
-refuses the update, neither branch moves, and the step fails with a message to run it again.
+To prevent that, the action makes each merge on a temporary branch. Each temporary branch starts
+at the tip that the action read for the base or for develop:
 
-The merge endpoint takes the temporary branch by name. A commit that someone else pushes to that
-branch before the merge would end up under the merge commit, and the update would carry it to the
-base. So the step checks that each merge commit was made on the tip the action read: its first
-parent is that tip. When it is not, the step fails before it moves a branch, with a message to run
-it again. The step fails the same way when GitHub answers that the temporary branch already holds
-what is merged: the action only asks for a merge that the tip does not hold, so that answer means
-the temporary branch moved.
+- `release-merge/<run id>-<attempt>/main`
+- `release-merge/<run id>-<attempt>/develop`
 
-GitHub's answer to an update it does not make gives no reason for a branch that moved, so the step
-reads the two branches again before it fails, and the message says what it found:
+The base and develop do not move until both merge commits exist. Then one GraphQL
+[`updateRefs`](https://docs.github.com/en/graphql/reference/git#mutation-updaterefs) mutation
+moves both branches, and GitHub applies every update in it or none of them. Each branch moves
+from the tip the action read to its merge commit, which is a fast-forward. If either branch
+received a commit after the action read it, GitHub refuses the update and neither branch moves.
+The step then fails with a message to run it again.
 
-- A branch received a commit before the update, and neither holds its merge commit. The message
-  names the branch. Run the step again.
-- Both branches are where they were. A rule or the token refused the update, and GitHub's answer
-  names it, such as a base branch that only takes pull requests. Change that first.
-- Both branches hold their merge commits, at their tip or under a commit that reached them since.
-  The request failed after GitHub applied it: the step warns and goes on.
-- One of them could not be read or compared with its merge commit, or holds it while the other
-  does not. The message says what each one holds, to check by hand.
+The merge endpoint takes the temporary branch by name, so someone else could push a commit to the
+temporary branch before the merge. That commit would end up in the merge commit, and the update
+would carry it to the base. The step fails before it moves either branch in two cases:
 
-The temporary branches are deleted when the step ends, whatever it did. One that could not be deleted
-is a warning in the log; a run cancelled in the few seconds they exist can leave them too. Nothing
-reads them, and they can be deleted by hand. A repository with a branch named `release-merge` cannot
-hold them, since git keeps no branch under the name of another: the step fails before any merge.
+- The first parent of the merge commit is not the tip that the action read.
+- GitHub answers that the temporary branch already has what is being merged. The action only asks
+  for a merge when the tip does not have it, so this answer means the temporary branch received a
+  commit.
+
+In both cases the message says to run the step again.
+
+When the update fails, GitHub's error does not say whether a branch moved. Before the step fails,
+it reads both branches again and reports what it finds:
+
+- A branch received a commit before the update, and neither branch has its merge commit. The
+  message names that branch. Run the step again.
+- Both branches are where the action read them. A rule or the token refused the update, and the
+  message includes GitHub's answer, such as a base branch that only accepts pull requests. Change
+  the rule or the token before running the step again.
+- Both branches have their merge commits, as their tip or under a newer commit. GitHub applied
+  the update and the request failed after that. The step logs a warning and goes on.
+- A branch could not be read or compared with its merge commit, or one branch has its merge
+  commit and the other does not. The message says what each branch has. Check both branches by
+  hand before running the step again.
+
+The temporary branches are deleted when the step ends, whether it passed or failed. If one cannot
+be deleted, the step logs a warning. A run that is cancelled during the few seconds they exist can
+also leave them behind. Nothing reads them, so they can be deleted by hand.
+
+A repository that has a branch named `release-merge` cannot have the temporary branches, because
+git cannot store a branch named `release-merge/...` next to a branch named `release-merge`. In
+that case the step fails before it makes any merge.
 
 The action reads and writes no checkout: it needs none before it, and leaves whatever checkout the
 job has as it was. Check out `base-sha` after it for the steps that build the release.
@@ -115,60 +135,62 @@ job has as it was. Check out `base-sha` after it for the steps that build the re
 Every step is safe to run again after a late failure, which is what a retry from a release tool
 does:
 
-- A branch that already holds the other has nothing to merge. The action asks GitHub that before it
-  makes the temporary branch, so a run that finds both branches that way writes nothing: no temporary
-  branch, no merge, no update. What the caller then builds and publishes is the commit the tag
-  points at, or the base's tip when there is no tag yet. That tip has to be the commit that merged
-  the branch, or the branch's own tip; see [Versions it refuses](#versions-it-refuses).
+- A branch that already contains what would be merged into it has nothing to merge. The action
+  checks this before it creates a temporary branch. A run that finds both branches in that state
+  writes nothing. It creates no temporary branch, makes no merge and sends no update. The caller
+  then builds and publishes the commit the tag points at. When there is no tag yet, it builds the
+  base's tip, which has to be the commit that merged the release branch or the release branch's
+  own tip. See [Versions it refuses](#versions-it-refuses).
 - A version already published counts as a retry only when its tag contains the release branch,
   that is, when it was published from this branch. See [Versions it refuses](#versions-it-refuses).
   release-publish then skips the release.
-- A conflict resolved by hand, then pushed, is not found again. The base and develop then hold the
-  release, and the next run goes on from there. See
+- After a conflict is resolved by hand and both branches are pushed, the base and develop have the
+  release. The next run finds nothing to merge and goes on with the release. See
   [When a merge conflicts](#when-a-merge-conflicts).
-- A release that is on the base and not on develop, which a deploy stopped by a conflict left
-  before the two merges were written together, gets the merge it lacks: only develop moves.
+- If the base has the release and develop does not, the next run merges the base into develop and
+  moves only develop.
 
-So a run that failed in a later step of the caller is rerun as it is; nothing has to be undone
-first.
+A run that failed in a later step of the caller can be run again as it is. Nothing has to be
+undone first.
 
 ## When a merge conflicts
 
-GitHub refuses the merge and the step fails with the branch named. Neither the base nor develop is
-written, whichever merge conflicted: a conflict merging the base into develop does not leave the
-release on the base.
+GitHub refuses the merge, and the step fails and names the branch that conflicted. Neither the base
+nor develop changes, whichever merge conflicted. A conflict in the merge into develop does not
+leave the release on the base.
 
-To resolve it, merge the release by hand, in the order of a release that is merged by hand:
+To resolve the conflict, merge the release by hand in this order:
 
 1. Merge the release branch into the base.
 2. Merge the base into develop.
-3. Resolve the conflict where it shows, and push both branches.
+3. Resolve the conflict in whichever merge it appears, and push both branches.
 4. If GitHub deleted the release branch after the push, restore it on its pull request.
 5. Run the step again.
 
 The next run finds the release on both branches and merges nothing. It goes on with the release,
-and the caller builds and publishes the commit that the merge by hand left on the base. The steps
-are the same for a conflict on the base and for a conflict on develop. They are also the same for a
-hotfix cut from the base and for a release cut from develop. The API does not say which files
-conflict; the merge done by hand shows them.
+and the caller builds and publishes the commit that the merge by hand left on the base. These steps
+are the same whether the conflict is on the base or on develop, and whether the release is a hotfix
+cut from the base or a release cut from develop. The API does not say which files conflict. The
+merge by hand shows them.
 
-The merge into the base can be a merge commit or a fast-forward. A fast-forward is what git does
-when the release branch already contains the base: a hotfix cut from the base, or a release cut
-from a develop that the base was merged back into. A squash or a rebase does not put the commits
-of the release branch on the base, so the next run would merge the branch again.
+The merge into the base can be a merge commit or a fast-forward. Git fast-forwards when the release
+branch already contains the base. That happens with a hotfix cut from the base, and with a release
+cut from develop after the base was merged back into develop. A squash merge or a rebase does not
+put the release branch's commits on the base, so the next run would merge the release branch
+again.
 
-If step 2 merged the release branch into develop, not the base, the next run merges the base into
-develop itself.
+If step 2 merged the release branch into develop instead of the base, the next run merges the base
+into develop.
 
-Step 4 is for a repository that has "Automatically delete head branches" on. The push marks the
-pull request of the release branch as merged, and GitHub then deletes the branch. A run that is
-started on the release branch, as a deploy from the release dashboard is, has no branch to start
-on. Click **Restore branch** on the pull request
-([GitHub docs](https://docs.github.com/en/repositories/configuring-branches-and-merges-in-your-repository/managing-branches-in-your-repository/deleting-and-restoring-branches-in-a-pull-request)):
-the branch comes back at its last commit.
+Step 4 applies to a repository that has "Automatically delete head branches" turned on. The push
+marks the release branch's pull request as merged, and GitHub then deletes the branch. A deploy
+from the release dashboard runs on the release branch, so it cannot start until the branch is back.
+Click **Restore branch** on the pull request
+([GitHub docs](https://docs.github.com/en/repositories/configuring-branches-and-merges-in-your-repository/managing-branches-in-your-repository/deleting-and-restoring-branches-in-a-pull-request))
+to bring the branch back at its last commit.
 
-Between the push and the next run, the base holds the release with no tag and no build. Run the
-step again right after the push.
+Until the next run, the base has the release with no tag and no build. Run the step again right
+after the push.
 
 The log carries this line, on one line:
 
@@ -186,10 +208,10 @@ marker `MERGE_CONFLICT` at the start of an output line of the job log, every lin
 runner prefixes with a timestamp. The marker is printed from the script, not written in the
 workflow, so it is not in the step's echoed inputs and only appears when a merge did conflict.
 
-A failure that is not a conflict has no marker and writes neither branch: a branch that received a
-commit while the merges were being made, an update a rule refuses, or a merge GitHub refuses for any
-other reason. The message says which, and whether running the step again is enough; see
-[Both merges or neither](#both-merges-or-neither).
+A failure that is not a conflict prints no marker and changes neither branch. That includes a
+branch that received a commit while the merges were being made, an update that a rule refuses, and
+a merge that GitHub refuses for any other reason. The message says which one happened and whether
+running the step again is enough. See [Both merges or neither](#both-merges-or-neither).
 
 ## Versions it refuses
 
@@ -221,10 +243,10 @@ other reason. The message says which, and whether running the step again is enou
   failed after the deploy, then another release or a commit pushed straight to the base, then a
   retry of this one would build those changes and publish them under this version: a deploy skips
   the tag it finds on wordpress.org and zips the current trunk, and release-publish tags whatever
-  commit it is given. So when the version has no tag yet, the base's tip has to be one of two
-  commits: the commit that merged the branch (the merge commit whose second parent is the branch's
-  tip), or the branch's own tip, when the base was fast-forwarded to it. A tip that is any other
-  commit, bump or not, is refused. Finish this release by hand at the commit that merged the
+  commit it is given. So when the version has no tag yet, the base's tip has to be the commit that
+  merged the branch (a merge commit whose second parent is the branch's tip) or the branch's own
+  tip when the base was fast-forwarded to it. Any other tip is refused, whether it is a version
+  bump or not. Finish this release by hand at the commit that merged the
   branch into the base, or release another version. A version already published is not refused
   (the `already-published` output says so, for the caller's own steps):
   its retry builds the commit the tag points at, what was published, and deploy and publish skip
@@ -293,21 +315,26 @@ reads. It only ever reaches github-script's client: it is never handed to git, n
 line and never in the log. The caller's checkout, when there is one, can use
 `persist-credentials: false`.
 
-The default `github.token` is enough when the repository's rules allow what the action does: a
-fast-forward of the base branch and of develop to a merge commit, and branches created and deleted
-under `release-merge/`. The merges are made through the API, not opened as pull requests, so a base
-branch that only accepts pull requests refuses the update, with any token that is not on the rule's
-bypass list, and so does a rule that restricts who creates branches, for the temporary ones; a rule
-that requires signed commits is satisfied, since GitHub signs the merge commits it makes. GiveWP's
-rules are the reference shape: the branches are protected from deletion and non-fast-forward pushes,
-and `github.token` writes the merges. It also writes a release that changes files under
-`.github/workflows/`: the temporary branches and the update take them. What `github.token` writes
-starts no workflow run. Another token does, so a workflow that runs on every pushed branch would
-run on the temporary branches for the seconds they exist; leave `release-merge/**` out of its
-branches then. The human gate is not the token: the caller puts the job in an environment with
-required reviewers, and the release branch reached this step after its review and QA approval. A
-repository whose rules still need another actor should pass a GitHub App installation token minted
-in the run rather than a personal access token. What the token needs for the tag is in
+The default `github.token` is enough when the repository's rules let it fast-forward the base
+branch and develop to a merge commit, and create and delete branches under `release-merge/`.
+
+- The merges are made through the API, not opened as pull requests. A base branch that only
+  accepts pull requests refuses the update, unless the token is on the rule's bypass list. A rule
+  that restricts who creates branches refuses the temporary branches in the same way.
+- A rule that requires signed commits is satisfied, because GitHub signs the merge commits it
+  makes.
+- GiveWP's rules are the model. The branches cannot be deleted or force-pushed, and
+  `github.token` writes the merges.
+- `github.token` can also write a release that changes files under `.github/workflows/`, to the
+  temporary branches and in the update.
+- A push made with `github.token` starts no workflow run. A push made with another token does, so
+  a workflow that runs on every pushed branch would also run on the temporary branches for the
+  few seconds they exist. Leave `release-merge/**` out of that workflow's `branches`.
+
+The token is not the approval step. The caller puts the job in an environment with required
+reviewers, and the release branch reaches this step after its review and QA approval. A
+repository whose rules need another actor should pass a GitHub App installation token created in
+the run, not a personal access token. What the token needs for the tag is in
 [release-publish → The token](../release-publish/README.md#the-token).
 
 ## How it runs
