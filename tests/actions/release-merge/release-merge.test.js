@@ -1227,10 +1227,11 @@ describe('release-merge', () => {
       assert.deepStrictEqual(outputs(), {})
     })
 
-    it('says to delete the branch, not to change the token, when a temporary branch of that name already exists', async (t) => {
-      // Another run of this step left a branch with the same run id and attempt. Here GitHub refuses
-      // the second temporary branch. The first one holds the merge commit for main by then, and the
-      // action deletes it.
+    it('says to run the step again, not to delete the branch or change the token, when a temporary branch of that name already exists', async (t) => {
+      // The name carries the run id and the attempt, so a branch that an earlier run left never has
+      // it. The name exists when another step of the same attempt created the branch, or when a
+      // person or another workflow did. Here GitHub refuses the second temporary branch. The first
+      // one holds the merge commit for main by then, and the action deletes it.
       const { github, requests } = await octokitFor(
         repositoryWith({
           tempBranch: { responses: [{ status: 201, body: {} }, { status: 422, body: { message: 'Reference already exists' } }] },
@@ -1241,9 +1242,9 @@ describe('release-merge', () => {
       await assert.rejects(runMerge({ github, core, env: mergeEnv() }), (error) => {
         assert.match(
           error.message,
-          /^Creating the temporary branch release-merge\/77-1\/develop failed \(HTTP 422\): Reference already exists\. A branch of that name is left from another run of this step: delete it, then run this step again\. Nothing was merged: main and develop are as they were\.$/
+          /^Creating the temporary branch release-merge\/77-1\/develop failed \(HTTP 422\): Reference already exists\. A branch of that name already exists, and this step did not create it\. Run this step again: the next run uses another name\. Nothing was merged: main and develop are as they were\.$/
         )
-        assert.doesNotMatch(error.message, /token/)
+        assert.doesNotMatch(error.message, /token|delete/)
 
         return true
       })

@@ -381,14 +381,20 @@ async function createTempBranch({ github, owner, repo, name, sha, nothingMerged 
     const whatFailed = `Creating the temporary branch ${name} failed (HTTP ${error?.status}): ${error?.message}.`
 
     // GitHub answers "Reference already exists" when a branch of that name exists. The token and
-    // the rules are not the cause, so that message does not mention them. GitHub answers
-    // "Reference update failed" both when a rule restricts who creates branches and when the
-    // repository has a branch named release-merge. The message for any other answer gives these
-    // two causes.
+    // the rules are not the cause, so that message does not mention them.
+    //
+    // The name carries the run id and the attempt, so the branch is not left from an earlier run.
+    // Another step of this attempt created it, or a person or another workflow did. The next run
+    // uses another name. The message does not say to delete the branch, because another step may
+    // still be using it.
+    //
+    // GitHub answers "Reference update failed" both when a rule restricts who creates branches and
+    // when the repository has a branch named release-merge. The message for any other answer gives
+    // these two causes.
     if (error?.status === 422 && /already exists/i.test(String(error?.message))) {
       throw new Error(
-        `${whatFailed} A branch of that name is left from another run of this step: delete it, then run this ` +
-          `step again. ${nothingMerged}`
+        `${whatFailed} A branch of that name already exists, and this step did not create it. Run this step ` +
+          `again: the next run uses another name. ${nothingMerged}`
       )
     }
 
