@@ -323,9 +323,13 @@ async function commitContainsBranch({ github, owner, repo, branch, ref, sha }) {
 }
 
 /**
- * Whether a commit is the one that merged the branch: one of its parents is the branch's tip. The
- * API never fast-forwards, so the merge of a release branch into the base is always a merge commit
- * with the branch's tip as a parent; a commit pushed on top of it, bump or not, has other parents.
+ * Whether a commit is the one that merged the branch: its second parent is the branch's tip. The
+ * merge endpoint and a `git merge` made on the base both write the base's old tip as the first
+ * parent and the branch's tip as the second.
+ *
+ * A commit pushed on top of that merge commit, bump or not, has other parents. So does a commit
+ * pushed on top of a base that was fast-forwarded to the branch: its first parent is the branch's
+ * tip, and that commit did not merge the branch.
  *
  * @param {object} options
  * @param {object} options.github The Octokit github-script supplies.
@@ -337,13 +341,13 @@ async function commitContainsBranch({ github, owner, repo, branch, ref, sha }) {
  *
  * @throws {Error} When the read fails.
  *
- * @returns {Promise<boolean>} True when `ref` is one of the commit's parents.
+ * @returns {Promise<boolean>} True when `ref` is the commit's second parent.
  */
 async function commitMergesBranch({ github, owner, repo, branch, ref, sha }) {
   try {
     const { data } = await github.rest.repos.getCommit({ owner, repo, ref: sha })
 
-    return (data.parents ?? []).some((parent) => parent.sha === ref)
+    return data.parents?.[1]?.sha === ref
   } catch (error) {
     throw new Error(`Reading ${sha} to check it merged ${branch} failed (HTTP ${error.status}): ${error.message}. Nothing was merged.`)
   }

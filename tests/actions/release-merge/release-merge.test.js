@@ -756,9 +756,13 @@ describe('release-merge', () => {
       // tag it finds and zip the current trunk, and its publish would tag main's tip: those
       // changes under 4.17.0. The version is not what decides it, so a tip holding 4.17.0 is
       // refused too.
+      //
+      // The last two cases have the branch's tip as their first parent. One is a commit pushed on
+      // top of a base that was fast-forwarded to the release branch. The other is a merge made on
+      // top of that base. Neither is the commit that merged the branch.
       const later = '9999999999999999999999999999999999999999'
       const other = '8888888888888888888888888888888888888888'
-      for (const parents of [[MERGED.main, other], [MERGED.main]]) {
+      for (const parents of [[MERGED.main, other], [MERGED.main], [TIP['release/M26.test']], [TIP['release/M26.test'], other]]) {
         const { github, requests } = await octokitFor(
           repositoryWith({
             extra: [holds(later), commit(later, parents)],
@@ -769,7 +773,7 @@ describe('release-merge', () => {
         await assert.rejects(
           runMerge({ github, core, env: mergeEnv() }),
           /main already had release\/M26\.test and has moved on since: its tip 9999999999999999999999999999999999999999 is not the commit that merged release\/M26\.test.*finish it by hand at the commit that merged release\/M26\.test into main.*Nothing was merged/s,
-          `parents ${parents.length}`
+          `parents ${parents.join(' ')}`
         )
 
         // The run is refused before the action asks about develop. Nothing is written and no
