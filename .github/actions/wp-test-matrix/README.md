@@ -8,7 +8,7 @@ anyone editing a workflow.
 ```yaml
 jobs:
   wp-versions:
-    runs-on: ubuntu-latest
+    runs-on: blacksmith-2vcpu-ubuntu-2404
     permissions: {}
     outputs:
       versions: ${{ steps.matrix.outputs.versions }}
@@ -18,7 +18,7 @@ jobs:
 
   test:
     needs: wp-versions
-    runs-on: ubuntu-latest
+    runs-on: blacksmith-2vcpu-ubuntu-2404
     # The version in the job name says which WordPress a failing job ran on.
     name: ${{ matrix.suite }} (WP ${{ matrix.wp }})
     strategy:

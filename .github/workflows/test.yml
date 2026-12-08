@@ -45,7 +45,7 @@ jobs:
   # change in its answer shows up here first, and fans a matrix out from the output the way a
   # plugin's test workflow does.
   wp-test-matrix:
-    runs-on: ubuntu-latest
+    runs-on: blacksmith-2vcpu-ubuntu-2404
     permissions: {}
     outputs:
       versions: ${{ steps.matrix.outputs.versions }}
@@ -59,7 +59,7 @@ jobs:
 
   wp-test-matrix-leg:
     needs: wp-test-matrix
-    runs-on: ubuntu-latest
+    runs-on: blacksmith-2vcpu-ubuntu-2404
     permissions: {}
     name: wp-test-matrix (WP ${{ matrix.wp }})
     strategy:
