@@ -41,6 +41,40 @@ jobs:
       - name: Run the unit tests
         run: node --test
 
+  # The unit tests answer for WordPress.org; this runs the action against the real endpoint, so a
+  # change in its answer shows up here first, and fans a matrix out from the output the way a
+  # plugin's test workflow does.
+  wp-test-matrix:
+    runs-on: blacksmith-2vcpu-ubuntu-2404
+    permissions: {}
+    outputs:
+      versions: ${{ steps.matrix.outputs.versions }}
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+
+      - id: matrix
+        uses: ./.github/actions/wp-test-matrix
+
+  wp-test-matrix-leg:
+    needs: wp-test-matrix
+    runs-on: blacksmith-2vcpu-ubuntu-2404
+    permissions: {}
+    name: wp-test-matrix (WP ${{ matrix.wp }})
+    strategy:
+      matrix:
+        wp: ${{ fromJSON(needs.wp-test-matrix.outputs.versions) }}
+    steps:
+      - name: Check the version is a full WordPress release
+        env:
+          WP_VERSION: ${{ matrix.wp }}
+        run: |
+          if [[ ! "${WP_VERSION}" =~ ^[0-9]+\.[0-9]+(\.[0-9]+)?$ ]]; then
+            echo "::error::'${WP_VERSION}' is not a WordPress release."
+            exit 1
+          fi
+
   # The workflows and templates never run in this repository the way a plugin runs them, so a typo
   # in one would only show up in someone else's CI. actionlint also runs shellcheck on every run:
   # block it finds.
