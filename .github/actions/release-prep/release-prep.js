@@ -15,7 +15,7 @@ const { execFileSync } = require('node:child_process')
 
 // The three-or-four-parts pattern lives with the other version rules, shared with release-merge.
 const { compareVersions, STELLARWP_VERSION_PATTERN } = require('../../lib/versions.js')
-const { readRepository, tagExists } = require('../../lib/github.js')
+const { readRepository, tagExists, repositoryUrl, branchLink, commitLink } = require('../../lib/github.js')
 const { runOrFail } = require('../../lib/exec.js')
 // How pup is resolved, downloaded and run lives with the other actions that run it.
 const {
@@ -612,6 +612,8 @@ async function runCommit({ github, core, exec, env, cwd = process.cwd() }) {
   const version = readVersion(env.INPUT_VERSION)
   const message = commitMessage(branch, version)
   const { owner, repo } = readRepository(env, 'Nothing was committed.')
+  // The job summary shows the branch and the commit as links, as the deploy's actions do.
+  const url = repositoryUrl(env, { owner, repo })
 
   await runOrFail(exec, 'git', ['add', '--all'], { cwd }, 'Staging the changes')
 
@@ -630,7 +632,7 @@ async function runCommit({ github, core, exec, env, cwd = process.cwd() }) {
     core.setOutput('commit', '')
     core.setOutput('files', '')
     await core.summary
-      .addRaw(`Nothing to commit: \`${branch}\` already holds ${version}.`, true)
+      .addRaw(`Nothing to commit: ${branchLink(url, branch)} already holds ${version}.`, true)
       .write()
 
     return
@@ -706,7 +708,7 @@ async function runCommit({ github, core, exec, env, cwd = process.cwd() }) {
   core.setOutput('files', files.join('\n'))
   // A Markdown list rather than addList, whose HTML list would show the backticks literally.
   await core.summary
-    .addRaw(`Committed \`${commit.sha.slice(0, 7)}\` "${message}" to \`${branch}\`:\n\n`)
+    .addRaw(`Committed ${commitLink(url, commit.sha)} "${message}" to ${branchLink(url, branch)}:\n\n`)
     .addRaw(files.map((file) => `- \`${file}\``).join('\n'), true)
     .write()
 }
