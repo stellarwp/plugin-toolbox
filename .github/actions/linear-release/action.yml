@@ -1,0 +1,78 @@
+# Records a release in Linear: one release in a continuous release pipeline, holding every Linear
+# issue referenced between the previous release tag and this one, in commit messages and in the
+# branch names merge commits carry. Meant to run once per release, after release-publish.
+#
+# The range is passed to Linear explicitly rather than left to the pipeline's last release, so a
+# hotfix cut from a tag holds only its own changes, and several plugins can share one pipeline: give
+# each a `linear-version` of its own, such as `my-addon@1.2.0`.
+#
+# Run it in a job of its own. It checks out the whole history (file contents only on demand) into
+# the workspace, and a Linear outage then fails that job, not the deploy.
+name: Linear release
+description: Records a release in a Linear continuous pipeline with the issues referenced since the previous release tag
+
+inputs:
+  access-key:
+    description: "The Linear release pipeline's access key, from a secret. A personal API key does not work."
+    required: true
+  version:
+    description: >-
+      The version released, which is also its tag, such as 4.17.0. The issues are read from the
+      commits between the newest tag before it and this tag.
+    required: true
+  name:
+    description: 'The release name Linear shows, such as `Give Recurring 4.17.0`. The version when empty.'
+    required: false
+    default: ''
+  linear-version:
+    description: >-
+      The version the release has in Linear, unique within the pipeline. The version when empty. When
+      several plugins share a pipeline, prefix it with the plugin, such as `give-recurring@4.17.0`.
+    required: false
+    default: ''
+  release-url:
+    description: 'The GitHub release page, linked from the Linear release. Empty for no link.'
+    required: false
+    default: ''
+
+outputs:
+  base-ref:
+    description: 'The previous release tag the scan started from.'
+    value: ${{ steps.previous.outputs.tag }}
+
+runs:
+  using: 'composite'
+  steps:
+    - name: Check out the history up to the release
+      uses: actions/checkout@v6
+      with:
+        ref: ${{ inputs.version }}
+        fetch-depth: 0
+        filter: blob:none
+        persist-credentials: false
+
+    # The newest tag before the release commit's first parent, so the release's own tag is never
+    # the answer. On a release merged into the base branch, the first parent is the base branch before
+    # the merge.
+    - name: Find the previous release tag
+      id: previous
+      shell: bash
+      env:
+        VERSION: ${{ inputs.version }}
+      run: |
+        if ! tag=$(git describe --tags --abbrev=0 --exclude "$VERSION" "${VERSION}^" 2>/dev/null); then
+          echo "::error::No release tag comes before $VERSION, so there is no range to read issues from. Nothing was recorded."
+          exit 1
+        fi
+        echo "Issues are read from $tag..$VERSION."
+        echo "tag=$tag" >> "$GITHUB_OUTPUT"
+
+    - name: Record the release in Linear
+      uses: linear/linear-release-action@48a14a588ae0eb6ac3703d3fce6ef25abb1ca48d # v0.18.5
+      with:
+        access_key: ${{ inputs.access-key }}
+        command: sync
+        version: ${{ inputs.linear-version || inputs.version }}
+        name: ${{ inputs.name || inputs.version }}
+        base_ref: ${{ steps.previous.outputs.tag }}
+        links: ${{ inputs.release-url && format('GitHub release={0}', inputs.release-url) || '' }}

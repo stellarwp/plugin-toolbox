@@ -1,0 +1,47 @@
+# linear-release
+
+Records a release in Linear: a release in a **continuous** release pipeline, holding the Linear
+issues referenced between the previous release tag and this one. Issues are found in commit messages
+and in the branch names merge commits carry (`Merge pull request #12 from org/soft-123-…`). Each
+issue's sidebar then shows the release it shipped in.
+
+It runs once per release, after [release-publish](../release-publish/). There is no in-flight release
+fed on every push, and no scheduled pipeline.
+
+```yaml
+linear-release:
+  runs-on: ubuntu-24.04
+  needs: release
+  permissions:
+    contents: read
+  steps:
+    - uses: stellarwp/plugin-toolbox/.github/actions/linear-release@v1
+      with:
+        access-key: ${{ secrets.LINEAR_ACCESS_KEY }}
+        version: ${{ needs.release.outputs.version }}
+        name: My Plugin ${{ needs.release.outputs.version }}
+        release-url: ${{ needs.release.outputs.release-url }}
+```
+
+Run it in a job of its own: it checks out the whole history into the workspace, and a Linear outage
+then fails that job, not the deploy.
+
+## Setup
+
+1. In Linear, open Settings, then Releases, and create a pipeline of type **continuous**.
+2. Generate the pipeline's access key and save it as a secret. A personal API key does not work.
+
+## Several plugins in one pipeline
+
+A pipeline's versions have to be unique. To record a family of plugins in one pipeline with one key,
+give each its own `linear-version`, such as `my-addon@1.2.0`, and keep `name` readable. The scan range
+is always the plugin's own previous tag, never the pipeline's last release, so plugins sharing a
+pipeline never pick up each other's issues.
+
+## The range
+
+The range starts at the newest tag before the release commit's first parent, so a hotfix cut from a
+tag holds only its own changes. A version with no earlier tag fails the step: there is no range to
+read.
+
+Inside this repository, call it as `uses: $/.github/actions/linear-release`.
