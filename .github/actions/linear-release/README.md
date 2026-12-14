@@ -22,6 +22,8 @@ release:
 linear-release:
   runs-on: ubuntu-24.04
   needs: release
+  # A Linear outage fails this job but not the run, so a published release never reads as a failed deploy.
+  continue-on-error: true
   permissions:
     contents: read
   steps:
@@ -33,8 +35,28 @@ linear-release:
         release-url: ${{ needs.release.outputs.release-url }}
 ```
 
-Run it in a job of its own: it checks out the whole history into the workspace, and a Linear outage
-then fails that job, not the deploy.
+Run it in a job of its own with `continue-on-error: true`. It checks out the whole history into the
+workspace, and GitHub concludes a run as failed when any job fails, which the release dashboard would
+show as a failed deploy. With the setting the job still shows as failed, and the run passes.
+
+## Inputs
+
+| Input | Required | Default | What it is |
+|---|---|---|---|
+| `access-key` | yes | | The Linear release pipeline's access key, from a secret. A personal API key does not work. |
+| `version` | yes | | The version released, which is also its tag, such as `1.2.0`. |
+| `name` | no | the version | The release name Linear shows, such as `My Plugin 1.2.0`. |
+| `linear-version` | no | the version | The release's version in Linear, unique within the pipeline. See [Several plugins in one pipeline](#several-plugins-in-one-pipeline). |
+| `release-url` | no | | The GitHub release page, linked from the Linear release. |
+
+## Outputs
+
+| Output | What it is |
+|---|---|
+| `base-ref` | The previous release tag the scan started from. |
+| `linear-release-url` | The page of the release in Linear. |
+
+The step also adds the Linear release and the range it read to the job summary.
 
 ## Setup
 
@@ -51,7 +73,8 @@ pipeline never pick up each other's issues.
 ## The range
 
 The range starts at the newest tag before the release commit's first parent, so a hotfix cut from a
-tag holds only its own changes. A version with no earlier tag fails the step: there is no range to
-read.
+tag holds only its own changes. Pre-release tags such as `2.20.0-rc.1` are skipped, so the range of
+`2.20.0` starts at `2.19.8` and holds every issue since that release. A version with no earlier tag
+fails the step: there is no range to read.
 
 Inside this repository, call it as `uses: $/.github/actions/linear-release`.

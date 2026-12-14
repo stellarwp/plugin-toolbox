@@ -6,8 +6,9 @@
 # hotfix cut from a tag holds only its own changes, and several plugins can share one pipeline: give
 # each a `linear-version` of its own, such as `my-addon@1.2.0`.
 #
-# Run it in a job of its own. It checks out the whole history (file contents only on demand) into
-# the workspace, and a Linear outage then fails that job, not the deploy.
+# Run it in a job of its own with `continue-on-error: true`. It checks out the whole history (file
+# contents only on demand) into the workspace, and a Linear outage then fails that job while the run,
+# which the release dashboard reads, still passes.
 name: Linear release
 description: Records a release in a Linear continuous pipeline with the issues referenced since the previous release tag
 
@@ -21,13 +22,13 @@ inputs:
       commits between the newest tag before it and this tag.
     required: true
   name:
-    description: 'The release name Linear shows, such as `Give Recurring 4.17.0`. The version when empty.'
+    description: 'The release name Linear shows, such as `My Plugin 1.2.0`. The version when empty.'
     required: false
     default: ''
   linear-version:
     description: >-
       The version the release has in Linear, unique within the pipeline. The version when empty. When
-      several plugins share a pipeline, prefix it with the plugin, such as `give-recurring@4.17.0`.
+      several plugins share a pipeline, prefix it with the plugin, such as `my-addon@1.2.0`.
     required: false
     default: ''
   release-url:
@@ -39,6 +40,9 @@ outputs:
   base-ref:
     description: 'The previous release tag the scan started from.'
     value: ${{ steps.previous.outputs.tag }}
+  linear-release-url:
+    description: 'The page of the release in Linear.'
+    value: ${{ steps.linear.outputs.release-url }}
 
 runs:
   using: 'composite'
@@ -52,7 +56,8 @@ runs:
         persist-credentials: false
 
     # The newest tag before the release commit's first parent, so the release's own tag is never
-    # the answer. On a release merged into the base branch, the first parent is the base branch before
+    # the answer. Pre-release tags such as 2.20.0-rc.1 are skipped, as release-publish skips them for
+    # the notes: a pre-release is not recorded in Linear, so the issues before it would be in no release. On a release merged into the base branch, the first parent is the base branch before
     # the merge.
     - name: Find the previous release tag
       id: previous
@@ -60,7 +65,7 @@ runs:
       env:
         VERSION: ${{ inputs.version }}
       run: |
-        if ! tag=$(git describe --tags --abbrev=0 --exclude "$VERSION" "${VERSION}^" 2>/dev/null); then
+        if ! tag=$(git describe --tags --abbrev=0 --exclude "$VERSION" --exclude '*-*' "${VERSION}^" 2>/dev/null); then
           echo "::error::No release tag comes before $VERSION, so there is no range to read issues from. Nothing was recorded."
           exit 1
         fi
@@ -68,6 +73,7 @@ runs:
         echo "tag=$tag" >> "$GITHUB_OUTPUT"
 
     - name: Record the release in Linear
+      id: linear
       uses: linear/linear-release-action@48a14a588ae0eb6ac3703d3fce6ef25abb1ca48d # v0.18.5
       with:
         access_key: ${{ inputs.access-key }}
@@ -79,3 +85,13 @@ runs:
         # otherwise add its issue to the release without any work for it having shipped.
         no_branch_ref_detection: 'true'
         links: ${{ inputs.release-url && format('GitHub release={0}', inputs.release-url) || '' }}
+
+    # One item of the list the deploy's actions write to the job summary.
+    - name: Add the Linear release to the summary
+      shell: bash
+      env:
+        NAME: ${{ steps.linear.outputs.release-name }}
+        URL: ${{ steps.linear.outputs.release-url }}
+        BASE: ${{ steps.previous.outputs.tag }}
+        VERSION: ${{ inputs.version }}
+      run: echo "- **Linear release:** [${NAME}](${URL}), the issues referenced in ${BASE}..${VERSION}." >> "$GITHUB_STEP_SUMMARY"
