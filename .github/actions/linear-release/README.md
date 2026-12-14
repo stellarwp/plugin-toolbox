@@ -9,7 +9,16 @@ range is not read, so an issue is never added without work for it.
 It runs once per release, after [release-publish](../release-publish/). There is no in-flight release
 fed on every push, and no scheduled pipeline.
 
+The `release` job has to pass the version and the release page on. The release URL comes from the
+`release-publish` step's `release-url` output; in the template that step has the id `release`:
+
 ```yaml
+release:
+  # ...the job as in templates/workflows/release.yml, plus:
+  outputs:
+    version: ${{ inputs.version }}
+    release-url: ${{ steps.release.outputs.release-url }}
+
 linear-release:
   runs-on: ubuntu-24.04
   needs: release
