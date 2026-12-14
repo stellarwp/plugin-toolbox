@@ -23,8 +23,8 @@ const NOTHING = 'Nothing was posted.'
  *
  * WordPress readmes head each entry `= [4.17.0] 2026-11-25 =`, or `= 4.17.0: November 25th, 2026 =`
  * in the older form, and the entry runs to the next header: another version, or a section such as
- * `== Upgrade Notice ==`. The character after the version has to end it, so 4.17.0 does not match
- * the entry of 4.17.0.1. When the file has a `== Changelog ==` section, only that section is
+ * `== Upgrade Notice ==`. The character after the version has to end it (`]`, a space or `:`), so
+ * 4.17.0 matches neither 4.17.0.1 nor 4.17.0-beta.1. When the file has a `== Changelog ==` section, only that section is
  * searched, so a heading elsewhere in the readme that starts with a version is not taken for an
  * entry. Blank lines inside the entry are dropped.
  *
@@ -50,12 +50,13 @@ function readEntry(text, version) {
 
   for (const line of lines) {
     if (line.startsWith('=')) {
-      if (found) {
+      // A `==` heading ends the Changelog section, so a later section is never searched.
+      if (found || (changelog !== -1 && line.startsWith('=='))) {
         break
       }
 
       const header = line.replace(/^=\s*\[?/, '')
-      found = header.startsWith(version) && !/[0-9.]/.test(header.charAt(version.length))
+      found = header.startsWith(version) && /^([\]\s:]|$)/.test(header.slice(version.length))
       continue
     }
 

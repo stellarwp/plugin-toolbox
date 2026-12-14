@@ -82,6 +82,14 @@ describe('release-announce', () => {
     it('reads Windows line endings', () => {
       assert.equal(readEntry('= [1.0] x =\r\n\r\n* a\r\n', '1.0'), '* a')
     })
+
+    it('does not take a prerelease entry for the stable version', () => {
+      assert.equal(readEntry('== Changelog ==\n= [1.0-beta.1] x =\n* beta\n= [1.0] y =\n* stable', '1.0'), '* stable')
+    })
+
+    it('does not search past the Changelog section', () => {
+      assert.equal(readEntry('== Changelog ==\n= 2.0 =\n* two\n== Upgrade Notice ==\n= 1.0 =\n* notice', '1.0'), '')
+    })
   })
 
   describe('buildMessage', () => {

@@ -64,7 +64,8 @@ runs:
         INPUT_WEBHOOK: ${{ inputs.webhook }}
         INPUT_VERSION: ${{ inputs.version }}
         INPUT_RELEASE_URL: ${{ inputs.release-url }}
-        INPUT_NAME: ${{ inputs.name }}
+        # A caller passing an empty name gets no default from the runner, so the fallback is here too.
+        INPUT_NAME: ${{ inputs.name || github.event.repository.name }}
         INPUT_EMOJI: ${{ inputs.emoji }}
         INPUT_CHANGELOG_FILE: ${{ inputs.changelog-file }}
         INPUT_WORKING_DIRECTORY: ${{ inputs.working-directory }}
