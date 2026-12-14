@@ -179,20 +179,46 @@ describe('release-announce', () => {
       assert.equal(outputs().posted, 'false')
     })
 
-    it('fails before posting when an input is missing or the version is not one', async (t) => {
-      const { core } = await coreWithOutputs(t)
+    it('warns and posts nothing when an input is missing or the version is not one', async (t) => {
+      const { core, outputs, logged, summary } = await coreWithOutputs(t)
       const { fetch, requests } = recordingFetch()
 
       for (const [key, value, message] of [
-        ['INPUT_WEBHOOK', '', /No webhook/],
-        ['INPUT_RELEASE_URL', ' ', /No release-url/],
-        ['INPUT_NAME', '', /No name/],
-        ['INPUT_VERSION', '4.17.0-beta.1', /not a version/],
+        ['INPUT_WEBHOOK', '', /::warning::No webhook/],
+        ['INPUT_RELEASE_URL', ' ', /::warning::No release-url/],
+        ['INPUT_NAME', '', /::warning::No name/],
+        ['INPUT_VERSION', 'v4.17.0-beta.1', /::warning::'4\.17\.0-beta\.1' is not a version this action can announce/],
       ]) {
-        await assert.rejects(run({ core, env: env({ [key]: value }), fetchImpl: fetch }), message)
+        await run({ core, env: env({ [key]: value }), fetchImpl: fetch })
+        assert.match(logged(), message)
+        assert.equal(outputs().posted, 'false')
       }
 
       assert.equal(requests.length, 0)
+      assert.match(summary(), /Slack announcement:\*\* not posted/)
+    })
+
+    it('posts an entry passed in, without reading a file', async (t) => {
+      const { core, summary } = await coreWithOutputs(t)
+      const { fetch, requests } = recordingFetch([{ method: 'POST', path: WEBHOOK }])
+
+      await run({ core, env: env({ INPUT_ENTRY: '* From the changelogger.', INPUT_WORKING_DIRECTORY: '/does/not/exist' }), fetchImpl: fetch })
+
+      assert.match(requests[0].body.text, /From the changelogger/)
+      assert.match(summary(), /Slack announcement:\*\* posted/)
+    })
+
+    it('gives the post a deadline', async (t) => {
+      const { core } = await coreWithOutputs(t)
+      let signal
+      const fetch = async (url, init) => {
+        signal = init.signal
+        return new Response('ok')
+      }
+
+      await run({ core, env: env(), fetchImpl: fetch })
+
+      assert.ok(signal instanceof AbortSignal)
     })
   })
 })

@@ -12,11 +12,14 @@
  * action manifest built, posts to the webhook and sets the `posted` output.
  */
 
-const { validateVersion } = require('../../lib/versions.js')
+const { STELLARWP_VERSION_PATTERN } = require('../../lib/versions.js')
 const { readWorkingDirectory, readCheckoutFile } = require('../../lib/workspace.js')
 
-/** Closes every error message: nothing was posted. */
+/** Closes every warning that stops the post: nothing was posted. */
 const NOTHING = 'Nothing was posted.'
+
+/** Milliseconds before a post Slack does not answer is given up. */
+const POST_TIMEOUT_MS = 30 * 1000
 
 /**
  * Reads the changelog entry of one version.
@@ -106,22 +109,50 @@ function buildMessage({ name, emoji, version, entry, releaseUrl }) {
 }
 
 /**
- * Reads the inputs, builds the message and posts it.
+ * Announces the release, sets the `posted` output and adds one item to the job summary.
  *
- * A post that fails is a warning, not a failed step: by the time this runs the release is out, and a
- * deploy that shows as failed over a Slack message sends someone to look for a problem that is not
- * there.
+ * A post that fails, or an input that is wrong, is a warning, not a failed step: by the time this
+ * runs the release is out, and a deploy that shows as failed over a Slack message sends someone to
+ * look for a problem that is not there.
  *
  * @param {object}   options
- * @param {object}   options.core      The @actions/core toolkit, for the log and the output.
+ * @param {object}   options.core      The @actions/core toolkit, for the log, the output and the summary.
+ * @param {object}   options.env       The environment the action manifest put its inputs in.
+ * @param {Function} options.fetchImpl The fetch to post with.
+ *
+ * @returns {Promise<void>}
+ */
+async function run({ core, env, fetchImpl = globalThis.fetch }) {
+  let posted = false
+
+  try {
+    posted = await announce({ core, env, fetchImpl })
+  } catch (error) {
+    // A wrong input is a warning too: the release is out, and the template only announces on the
+    // run that published it, so a failed step here would be followed by a green rerun that skips
+    // the announcement anyway. The summary item is what says the release was not announced.
+    core.warning(`${error.message} The release is not affected.`)
+  }
+
+  core.setOutput('posted', String(posted))
+  await core.summary
+    .addRaw(`- **Slack announcement:** ${posted ? 'posted' : 'not posted, see the warning in the run'}.`, true)
+    .write()
+}
+
+/**
+ * Reads the inputs, builds the message and posts it.
+ *
+ * @param {object}   options
+ * @param {object}   options.core      The @actions/core toolkit, for the log.
  * @param {object}   options.env       The environment the action manifest put its inputs in.
  * @param {Function} options.fetchImpl The fetch to post with.
  *
  * @throws {Error} When an input is missing or not valid.
  *
- * @returns {Promise<void>}
+ * @returns {Promise<boolean>} Whether Slack accepted the message.
  */
-async function run({ core, env, fetchImpl = globalThis.fetch }) {
+async function announce({ core, env, fetchImpl }) {
   const webhook = String(env.INPUT_WEBHOOK ?? '').trim()
   const releaseUrl = String(env.INPUT_RELEASE_URL ?? '').trim()
   const name = String(env.INPUT_NAME ?? '').trim()
@@ -139,13 +170,27 @@ async function run({ core, env, fetchImpl = globalThis.fetch }) {
   }
 
   // A release tag may carry a leading v. The readme heads its entries without one.
-  const version = validateVersion(String(env.INPUT_VERSION ?? '').trim().replace(/^v/, ''), NOTHING)
-  const cwd = readWorkingDirectory(env.INPUT_WORKING_DIRECTORY, { what: NOTHING })
-  const file = String(env.INPUT_CHANGELOG_FILE ?? '').trim() || 'readme.txt'
-  const entry = readEntry(readCheckoutFile(cwd, file), version)
+  const version = String(env.INPUT_VERSION ?? '').trim().replace(/^v/, '')
+
+  if (!STELLARWP_VERSION_PATTERN.test(version)) {
+    throw new Error(
+      `'${version}' is not a version this action can announce. It takes three or four numeric parts, ` +
+        `such as 4.17.0 or 4.17.0.1, with no pre-release suffix. ${NOTHING}`
+    )
+  }
+
+  // An entry passed in, such as the changelogger's get-changelog-contents output, is used as it is.
+  // Otherwise it is read from the file, which suits a readme in either `=` header form.
+  let entry = String(env.INPUT_ENTRY ?? '').trim()
 
   if (entry === '') {
-    core.warning(`${file} has no changelog entry for ${version}. The announcement posts without one.`)
+    const cwd = readWorkingDirectory(env.INPUT_WORKING_DIRECTORY, { what: NOTHING })
+    const file = String(env.INPUT_CHANGELOG_FILE ?? '').trim() || 'readme.txt'
+    entry = readEntry(readCheckoutFile(cwd, file), version)
+
+    if (entry === '') {
+      core.warning(`${file} has no changelog entry for ${version}. The announcement posts without one.`)
+    }
   }
 
   const text = buildMessage({ name, emoji: String(env.INPUT_EMOJI ?? '').trim(), version, entry, releaseUrl })
@@ -156,6 +201,7 @@ async function run({ core, env, fetchImpl = globalThis.fetch }) {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ text }),
+      signal: AbortSignal.timeout(POST_TIMEOUT_MS),
     })
 
     posted = response.ok
@@ -167,7 +213,7 @@ async function run({ core, env, fetchImpl = globalThis.fetch }) {
     core.warning(`The announcement could not be sent: ${error.message}. The release is not affected.`)
   }
 
-  core.setOutput('posted', String(posted))
+  return posted
 }
 
 module.exports = { run, readEntry, escapeSlack, buildMessage }

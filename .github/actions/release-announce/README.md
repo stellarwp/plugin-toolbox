@@ -43,12 +43,42 @@ entry runs to the next header, another version or a section such as `== Upgrade 
 file has a `== Changelog ==` section, only that section is searched. Point `changelog-file` at a
 `changelog.txt` when the readme keeps only the latest entries.
 
+Other header forms are not read: `### [4.17.0] date` from the changelogger's `stellarwp-changelog`
+strategy, or `## [4.17.0] - date` in a keepachangelog `changelog.md`. For those, pass the entry in
+with `entry`. The changelogger's action returns it as its `changelog` output with
+`command: get-changelog-contents`, in the strategy of the file, custom strategies included. No file
+is read then.
+
 A version with no entry still posts the title and the link, with a warning in the run.
 
 ## When the post fails
 
-A post Slack refuses, or one the network drops, is a warning and sets `posted` to `false`. The step
-does not fail: by then the release is out, and a deploy marked failed over a Slack message sends
-someone looking for a problem that is not there.
+A post Slack refuses, one the network drops, or one Slack does not answer within 30 seconds is a
+warning and sets `posted` to `false`. So is an input that is wrong: no webhook, no name, a version
+that is not three or four numeric parts, or a working directory that is not one. The step does not
+fail: by then the release is out, and a deploy marked failed over a Slack message sends someone
+looking for a problem that is not there. A rerun would not help either, since it finds the release
+published and skips the step.
+
+Either way the job summary gets one item that says whether the release was announced.
+
+## Inputs
+
+| Input | Required | Default | What it is |
+|---|---|---|---|
+| `webhook` | yes | | The Slack incoming webhook, from a secret. Anyone with the URL can post to its channel. |
+| `version` | yes | | The version released: three or four numeric parts. A leading `v` is dropped. |
+| `release-url` | yes | | The GitHub release page: release-publish's `release-url` output, or `github.event.release.html_url`. |
+| `name` | no | the repository name | The name the title shows, before the version. |
+| `emoji` | no | | An emoji code to lead the title with, such as `:my-plugin:`. |
+| `entry` | no | | The changelog entry itself. When set, no file is read. See [The changelog entry](#the-changelog-entry). |
+| `changelog-file` | no | `readme.txt` | The file the entry is read from, relative to the checkout. |
+| `working-directory` | no | the workspace | Where the repository is checked out. |
+
+## Outputs
+
+| Output | What it is |
+|---|---|
+| `posted` | `true` when Slack accepted the message, `false` when the post failed or an input was wrong. |
 
 Inside this repository, call it as `uses: $/.github/actions/release-announce`.

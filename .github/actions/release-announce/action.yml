@@ -25,7 +25,14 @@ inputs:
     required: false
     default: ${{ github.event.repository.name }}
   emoji:
-    description: 'An emoji code to lead the title with, such as `:givewp:`. Empty for none.'
+    description: 'An emoji code to lead the title with, such as `:my-plugin:`. Empty for none.'
+    required: false
+    default: ''
+  entry:
+    description: >-
+      The changelog entry itself, such as the `changelog` output of the changelogger's
+      `get-changelog-contents` command. When set, no file is read. Use it for a changelog whose headers
+      are not one of the two `=` forms.
     required: false
     default: ''
   changelog-file:
@@ -45,8 +52,8 @@ inputs:
 outputs:
   posted:
     description: >-
-      `true` when Slack accepted the message. `false` when the post failed, which is a warning, not a
-      failed step: the release is already out by then.
+      `true` when Slack accepted the message. `false` when the post failed or an input was wrong, which
+      is a warning, not a failed step: the release is already out by then.
     value: ${{ steps.announce.outputs.posted }}
 
 runs:
@@ -67,6 +74,7 @@ runs:
         # A caller passing an empty name gets no default from the runner, so the fallback is here too.
         INPUT_NAME: ${{ inputs.name || github.event.repository.name }}
         INPUT_EMOJI: ${{ inputs.emoji }}
+        INPUT_ENTRY: ${{ inputs.entry }}
         INPUT_CHANGELOG_FILE: ${{ inputs.changelog-file }}
         INPUT_WORKING_DIRECTORY: ${{ inputs.working-directory }}
       with:
