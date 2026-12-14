@@ -75,4 +75,7 @@ runs:
         version: ${{ inputs.linear-version || inputs.version }}
         name: ${{ inputs.name || inputs.version }}
         base_ref: ${{ steps.previous.outputs.tag }}
+        # The checkout holds every branch, and a branch left pointing at a shipped commit would
+        # otherwise add its issue to the release without any work for it having shipped.
+        no_branch_ref_detection: 'true'
         links: ${{ inputs.release-url && format('GitHub release={0}', inputs.release-url) || '' }}

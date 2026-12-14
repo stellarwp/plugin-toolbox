@@ -3,7 +3,8 @@
 Records a release in Linear: a release in a **continuous** release pipeline, holding the Linear
 issues referenced between the previous release tag and this one. Issues are found in commit messages
 and in the branch names merge commits carry (`Merge pull request #12 from org/soft-123-…`). Each
-issue's sidebar then shows the release it shipped in.
+issue's sidebar then shows the release it shipped in. A branch that merely points at a commit in the
+range is not read, so an issue is never added without work for it.
 
 It runs once per release, after [release-publish](../release-publish/). There is no in-flight release
 fed on every push, and no scheduled pipeline.
