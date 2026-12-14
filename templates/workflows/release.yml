@@ -122,3 +122,15 @@ jobs:
           # notes-file: release-notes.md
           # files: |
           #   build/my-plugin.zip
+
+      # Announces the release on Slack: the version's readme.txt entry in a code block and a link to
+      # the release. Uncomment it once the repository has an incoming webhook in a secret. The
+      # condition posts only when this run published the release, so a rerun does not post twice. A
+      # failed post is a warning, not a failed run.
+      # - uses: stellarwp/plugin-toolbox/.github/actions/release-announce@v1
+      #   if: steps.release.outputs.published == 'true'
+      #   with:
+      #     webhook: ${{ secrets.SLACK_RELEASE_WEBHOOK }}
+      #     version: ${{ inputs.version }}
+      #     release-url: ${{ steps.release.outputs.release-url }}
+      #     emoji: ':my-plugin:'
