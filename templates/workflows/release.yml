@@ -71,7 +71,8 @@ jobs:
             exit 1
           fi
 
-      # The merges go through the GitHub API: no checkout is needed before this step.
+      # The merges go through the GitHub API: no checkout is needed before this step. The base and
+      # develop receive their merge together, so a conflict on either leaves both as they were.
       - uses: stellarwp/plugin-toolbox/.github/actions/release-merge@v1
         id: merge
         with:
