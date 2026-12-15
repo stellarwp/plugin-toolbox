@@ -1,9 +1,9 @@
 # wp-test-matrix
 
-Lists the newest WordPress X.Y releases, each at its latest patch, as a JSON array for a test
-workflow's `strategy.matrix`. With the default `count` of 3 that is the latest release and the two
-before it. When WordPress ships a new X.Y, it joins the matrix and the oldest one leaves, without
-anyone editing a workflow.
+Lists the newest WordPress X.Y releases as a JSON array for a test workflow's `strategy.matrix`.
+Each release is at its latest patch. The default `count` of 3 gives the latest release and the
+two before it. When WordPress ships a new X.Y, that release joins the matrix and the oldest one
+leaves. No one has to edit a workflow.
 
 ```yaml
 jobs:
@@ -46,8 +46,9 @@ Inside this repository, call it as `uses: $/.github/actions/wp-test-matrix`.
 
 The job needs no token, so `permissions: {}` keeps the repository's default token away from it.
 
-An artifact uploaded from a matrix job has to carry the version in its name, such as
-`output ${{ matrix.suite }} wp-${{ matrix.wp }}`, or the jobs for one suite collide on the same name.
+An artifact uploaded from a matrix job has to carry the version in its name, or the jobs for one
+suite collide on the same name. A name such as `output ${{ matrix.suite }} wp-${{ matrix.wp }}`
+does that.
 
 ## Inputs
 
@@ -76,27 +77,32 @@ the latest release only, except on pull requests from a `release/` branch into `
 
 ## Where the versions come from
 
-The action asks [`https://api.wordpress.org/core/version-check/1.7/`](https://api.wordpress.org/core/version-check/1.7/),
-the endpoint WordPress itself calls for updates. It offers the latest patch of every X.Y branch
-that still gets security fixes. The action keeps the highest patch of each X.Y, so a duplicate or
-an answer in another order changes nothing, and skips anything that is not a release, such as a
-beta or an RC.
+The action asks [`https://api.wordpress.org/core/version-check/1.7/`](https://api.wordpress.org/core/version-check/1.7/).
+WordPress itself calls this endpoint for updates. The endpoint offers the latest patch of every X.Y
+branch that still gets security fixes.
 
-The versions are full patch versions, such as `7.0.9` rather than `7.0`, so setup-slic's
-`wp-version` installs an exact release and the job name says exactly what ran.
+The action keeps the highest patch of each X.Y. A duplicate offer or an answer in another order
+does not change the result. The action skips anything that is not a release, such as a beta or an
+RC.
 
-The request is tried three times, with a 10-second timeout each, waiting 2 seconds before the
-second attempt and 4 before the third. When every attempt fails, or
-WordPress.org offers fewer releases than `count`, the step fails rather than run a smaller matrix.
+The versions are exact releases, such as `7.0.9`. The first release of a new X.Y has no patch
+number, so it appears as `7.2`. An exact release makes setup-slic's `wp-version` install that
+release and makes the job name say exactly what ran.
+
+The action sends the request up to three times, with a 10-second timeout on each attempt. It waits
+2 seconds before the second attempt and 4 seconds before the third.
+
+The step fails rather than run a smaller matrix in two cases:
+
+- Every attempt fails.
+- WordPress.org offers fewer releases than `count`.
 
 ## How it runs
 
-The logic is in `wp-test-matrix.js`, run by [actions/github-script](https://github.com/actions/github-script),
-so there is nothing to install and no bundle to build.
+The logic is in `wp-test-matrix.js`. [actions/github-script](https://github.com/actions/github-script)
+runs it, so there is nothing to install and no bundle to build.
 
 The `count` input reaches the script through `process.env`, never by being interpolated into it.
 
 `tests/actions/wp-test-matrix/wp-test-matrix.test.js` covers the rules above against a stand-in for
-the WordPress.org answer. Run `npm install` once, then `node --test`. The `wp-test-matrix` job in
-[`test.yml`](../../workflows/test.yml) runs the action against the real endpoint and fans a matrix
-out from its output.
+the WordPress.org answer. Run `npm install` once, then `node --test`.
