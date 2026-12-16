@@ -17,7 +17,7 @@
 # tag and release reads, the version-file reads and the merges themselves. No checkout is needed;
 # the caller checks out `base-sha` afterwards to build from it.
 name: Release merge
-description: Merges the release branch into the base and the base back into develop, both or neither
+description: Merges the release branch into the base, through its pull request when it has one, and the base back into develop
 
 inputs:
   branch:
@@ -67,8 +67,11 @@ inputs:
     default: 'develop'
   token:
     description: >-
-      Token the merges are made with, and the branch, tag, release and file reads. It needs
-      `contents: write` on the repository, so the job needs that permission too. The repository's
+      Token the merges are made with, and the branch, tag, release, file, rule and pull request
+      reads. It needs `contents: write` and `pull-requests: read` on the repository, so the job
+      needs those permissions too. Without `pull-requests: read`, a private repository does not
+      let the action find the release's pull request, and the action merges as it does for a
+      release with no pull request. The repository's
       rules also have to let it create and delete the temporary branches under `release-merge/`.
       GitHub makes the merge commits under its identity and signs them. It only ever reaches
       github-script's client, never git or the log.

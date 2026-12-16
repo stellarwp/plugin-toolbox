@@ -478,7 +478,7 @@ async function findOpenPull({ github, core, owner, repo, branch, base, nothingMe
       core.warning(
         `The pull requests of ${owner}/${repo} could not be listed (HTTP ${error.status}): ${githubAnswer(error)}. ` +
           `The step goes on as if ${branch} had no pull request into ${base}. To merge a release through its pull ` +
-          'request, give the job `pull-requests: write`.'
+          'request, give the job `pull-requests: read`.'
       )
 
       return { pull: null, refused: error.status }
@@ -516,15 +516,22 @@ async function baseRequiresPull({ github, owner, repo, base }) {
 }
 
 /**
- * What GitHub answered to a refused request, without the address of the documentation that
- * Octokit appends to the message, and without a closing period.
+ * What GitHub answered to a refused request, on one line, without the address of the
+ * documentation that Octokit appends to the message, and without a closing period.
+ *
+ * Under a ruleset, the answer has several lines: "Repository rule violations found", a blank
+ * line, then one line per rule that the request breaks. The lines are joined as sentences.
  *
  * @param {Error} error The Octokit error.
  *
  * @returns {string} The answer.
  */
 function githubAnswer(error) {
-  return String(error?.response?.data?.message ?? error?.message).replace(/\.+$/, '')
+  return String(error?.response?.data?.message ?? error?.message)
+    .split(/\r?\n/)
+    .map((line) => line.trim().replace(/\.+$/, ''))
+    .filter((line) => line !== '')
+    .join('. ')
 }
 
 /**
@@ -566,16 +573,20 @@ async function mergePull({ github, owner, repo, pull, sha, base, nothingMerged }
     }
 
     if (/required status check/i.test(answer)) {
-      const checks = [...answer.matchAll(/Required status check "([^"]+)"/gi)].map(([, name]) => `"${name}"`)
-      const which =
-        checks.length === 0
-          ? 'a required check has not passed'
-          : `the required ${checks.length === 1 ? 'check' : 'checks'} ${checks.join(' and ')} ${checks.length === 1 ? 'has' : 'have'} not passed`
+      // GitHub names the check when one required check has not passed. With more than one, it
+      // counts them and names none, and the pull request is where they are listed.
+      const [check] = answer.match(/Required status check "[^"]+"/i) ?? []
+      if (check === undefined) {
+        throw new Error(
+          `Pull request #${pull.number} cannot be merged yet, because required checks have not passed. The pull request ` +
+            `shows which ones (${pull.html_url}). Run this step again once they pass. ${answered} ${nothingMerged}`
+        )
+      }
 
       throw new Error(
-        `Pull request #${pull.number} cannot be merged yet, because ${which}. Run this step again once ` +
-          `${checks.length === 1 ? 'the check passes' : 'every required check passes'} on the pull request ` +
-          `(${pull.html_url}). ${answered} ${nothingMerged}`
+        `Pull request #${pull.number} cannot be merged yet, because the required check ${check.slice(check.indexOf('"'))} ` +
+          `has not passed. Run this step again once the check passes on the pull request (${pull.html_url}). ` +
+          `${answered} ${nothingMerged}`
       )
     }
 
@@ -1092,7 +1103,7 @@ async function runMerge({ github, core, env }) {
       if (found.refused !== null) {
         throw new Error(
           `${base} only takes changes through a pull request, and this step could not list the pull requests of ` +
-            `${owner}/${repo} (HTTP ${found.refused}). Give the job \`pull-requests: write\`, then run this step again: ` +
+            `${owner}/${repo} (HTTP ${found.refused}). Give the job \`pull-requests: read\`, then run this step again: ` +
             `the step merges the pull request of ${branch}. ${nothingMerged}`
         )
       }

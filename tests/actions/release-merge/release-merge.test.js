@@ -127,12 +127,21 @@ function pull(overrides = {}) {
 
 /**
  * What GitHub answers to the merge of a pull request. The refusals are the texts GitHub sent to
- * real merges.
+ * real merges under a ruleset, line breaks included. `checks` is the answer when more than one
+ * required check has not passed: GitHub then counts the checks and names none.
  */
 const PULL_MERGE = {
   done: { status: 200, body: { sha: PULL_MERGED, merged: true, message: 'Pull Request successfully merged' } },
-  unapproved: { status: 405, body: { message: 'At least 1 approving review is required by reviewers with write access.' } },
-  check: { status: 405, body: { message: 'Required status check "ci / tests" is expected.' } },
+  unapproved: {
+    status: 405,
+    body: { message: 'Repository rule violations found\n\nAt least 1 approving review is required by reviewers with write access.\n\n' },
+  },
+  check: { status: 405, body: { message: 'Repository rule violations found\n\nRequired status check "ci / tests" is expected.\n\n' } },
+  failing: { status: 405, body: { message: 'Repository rule violations found\n\nRequired status check "ci / tests" is failing.\n\n' } },
+  checks: {
+    status: 405,
+    body: { message: 'Repository rule violations found\n\n3 of 3 required status checks have not succeeded: 2 expected and 1 failing.\n\n' },
+  },
   draft: { status: 405, body: { message: 'Pull Request is still a draft' } },
   moved: { status: 409, body: { message: 'Head branch was modified. Review and try the merge again.' } },
 }
@@ -1604,7 +1613,7 @@ describe('release-merge', () => {
             error.message,
             'Pull request #42 is not approved on GitHub, and main requires an approval. Approve the pull request on GitHub ' +
               '(https://github.com/stellarwp/plugin/pull/42), then run this step again. GitHub answered (HTTP 405): ' +
-              'At least 1 approving review is required by reviewers with write access. ' +
+              'Repository rule violations found. At least 1 approving review is required by reviewers with write access. ' +
               'Nothing was merged: main and develop are as they were.'
           )
 
@@ -1622,16 +1631,39 @@ describe('release-merge', () => {
         assert.deepStrictEqual(outputs(), {})
       })
 
-      it('names the required check when GitHub refuses the merge for a check that has not passed', async (t) => {
-        const { github } = await octokitFor(withPull({ answer: PULL_MERGE.check }))
+      it('names the required check when GitHub refuses the merge for a check that has not reported or is failing', async (t) => {
+        for (const [answer, state] of [
+          [PULL_MERGE.check, 'expected'],
+          [PULL_MERGE.failing, 'failing'],
+        ]) {
+          const { github } = await octokitFor(withPull({ answer }))
+          const { core } = await coreWithOutputs(t)
+
+          await assert.rejects(runMerge({ github, core, env: mergeEnv() }), (error) => {
+            assert.strictEqual(
+              error.message,
+              'Pull request #42 cannot be merged yet, because the required check "ci / tests" has not passed. Run this step again ' +
+                'once the check passes on the pull request (https://github.com/stellarwp/plugin/pull/42). GitHub answered (HTTP 405): ' +
+                `Repository rule violations found. Required status check "ci / tests" is ${state}. ` +
+                'Nothing was merged: main and develop are as they were.'
+            )
+
+            return true
+          })
+        }
+      })
+
+      it("points at the pull request when GitHub's refusal counts the required checks and names none", async (t) => {
+        const { github } = await octokitFor(withPull({ answer: PULL_MERGE.checks }))
         const { core } = await coreWithOutputs(t)
 
         await assert.rejects(runMerge({ github, core, env: mergeEnv() }), (error) => {
           assert.strictEqual(
             error.message,
-            'Pull request #42 cannot be merged yet, because the required check "ci / tests" has not passed. Run this step again ' +
-              'once the check passes on the pull request (https://github.com/stellarwp/plugin/pull/42). GitHub answered (HTTP 405): ' +
-              'Required status check "ci / tests" is expected. Nothing was merged: main and develop are as they were.'
+            'Pull request #42 cannot be merged yet, because required checks have not passed. The pull request shows which ones ' +
+              '(https://github.com/stellarwp/plugin/pull/42). Run this step again once they pass. GitHub answered (HTTP 405): ' +
+              'Repository rule violations found. 3 of 3 required status checks have not succeeded: 2 expected and 1 failing. ' +
+              'Nothing was merged: main and develop are as they were.'
           )
 
           return true
@@ -1784,7 +1816,7 @@ describe('release-merge', () => {
 
         assert.match(
           logged(),
-          /::warning::The pull requests of stellarwp\/plugin could not be listed \(HTTP 403\): Resource not accessible by integration\. The step goes on as if release\/M26\.test had no pull request into main\. To merge a release through its pull request, give the job `pull-requests: write`\./
+          /::warning::The pull requests of stellarwp\/plugin could not be listed \(HTTP 403\): Resource not accessible by integration\. The step goes on as if release\/M26\.test had no pull request into main\. To merge a release through its pull request, give the job `pull-requests: read`\./
         )
         assert.strictEqual(movesAsked(requests).length, 1)
         assert.strictEqual(outputs()['base-sha'], MERGED.main)
@@ -1801,7 +1833,7 @@ describe('release-merge', () => {
 
         await assert.rejects(
           runMerge({ github, core, env: mergeEnv() }),
-          /^Error: main only takes changes through a pull request, and this step could not list the pull requests of stellarwp\/plugin \(HTTP 403\)\. Give the job `pull-requests: write`, then run this step again: the step merges the pull request of release\/M26\.test\. Nothing was merged: main and develop are as they were\.$/
+          /^Error: main only takes changes through a pull request, and this step could not list the pull requests of stellarwp\/plugin \(HTTP 403\)\. Give the job `pull-requests: read`, then run this step again: the step merges the pull request of release\/M26\.test\. Nothing was merged: main and develop are as they were\.$/
         )
         assert.deepStrictEqual(written(requests), [])
       })

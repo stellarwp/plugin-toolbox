@@ -57,6 +57,7 @@ jobs:
     environment: live
     permissions:
       contents: write # release-merge writes the merges, release-publish creates the tag and the release
+      pull-requests: read # release-merge finds the release's pull request and merges it when there is one
     steps:
       # The environment's branch policy protects the branch the run was started on, not the input.
       # The two have to be the same branch, so the policy covers what is actually merged and
@@ -71,8 +72,10 @@ jobs:
             exit 1
           fi
 
-      # The merges go through the GitHub API: no checkout is needed before this step. The base and
-      # develop receive their merge together, so a conflict on either leaves both as they were.
+      # The merges go through the GitHub API: no checkout is needed before this step. A conflict in
+      # either merge leaves the base and develop as they were. When the release branch has an open
+      # pull request into the base, the step merges that pull request, so a base that only accepts
+      # pull requests receives the release too.
       - uses: stellarwp/plugin-toolbox/.github/actions/release-merge@v1
         id: merge
         with:

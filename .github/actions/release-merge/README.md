@@ -4,6 +4,11 @@ Merges a release through the GitHub API: the release branch into the base branch
 branch back into develop. In one run, the base and develop both get their merge, or neither does.
 If either merge conflicts, the base and develop stay as they were.
 
+When the release branch has an open pull request into the base branch, the action merges that
+pull request. GitHub then applies the rules of the base branch to the pull request, so a base
+branch that only accepts pull requests receives the release too. See
+[A release with a pull request](#a-release-with-a-pull-request).
+
 **The base branch is `main` by default.** Set `base-branch: master` where that is the
 repository's name for it.
 
@@ -102,6 +107,85 @@ GitHub makes both merge commits under the identity of `token`, and signs them. T
 `github-actions[bot]` for the default token. The merge endpoint always writes a merge commit and
 never fast-forwards. So each release that the action merges is one merge commit on the base.
 
+Stages 3 to 5 are the stages of a release that has no pull request. The next section has the
+stages of a release that has one.
+
+## A release with a pull request
+
+Some repositories accept changes to the base branch only through a pull request. In such a
+repository, GitHub refuses the update of stage 5, because that update moves the base with no pull
+request.
+
+So the action checks whether the release has a pull request. It does that after stage 2, when the
+base does not contain the release branch yet. The pull request that it looks for is open, comes
+from the release branch of this repository and targets the base.
+
+- If the release has that pull request, the action merges the pull request. A repository with no
+  rule on its base gets the same merge.
+- If the release has no pull request, the action reads the rules of the base, with
+  `GET /repos/{owner}/{repo}/rules/branches/{branch}`. When a rule requires a pull request, the
+  step fails before it creates a temporary branch, and the message says to open the pull request.
+  When no rule requires one, the action goes on with stages 3 to 5.
+
+The choice depends only on the repository. A run that a person starts by hand makes the same
+choice as a run that the release dashboard starts.
+
+With a pull request, the action replaces stages 3 to 5 with these four:
+
+1. Makes both merges on temporary branches, as stages 3 and 4 do. These two merges are a trial.
+   If either one conflicts, the step fails before any branch changes, and the pull request stays
+   open. See [When a merge conflicts](#when-a-merge-conflicts).
+2. Merges the pull request, with `PUT /repos/{owner}/{repo}/pulls/{number}/merge`. The request
+   asks for a merge commit, never a squash or a rebase. It also carries the commit that the action
+   read in stage 2, so GitHub refuses the merge if the release branch received a commit after
+   that. `base-sha` is the merge commit that GitHub answers with.
+3. Merges `base-sha` into develop on a third temporary branch, then moves develop to that merge
+   commit. For a repository without a develop branch, the action skips this stage.
+4. Deletes the temporary branches.
+
+GitHub makes the merge of stage 2 under the identity of `token`, as it does for the other merges.
+The token needs no place on a bypass list. A person approves the pull request, and the rules of
+the base are met by the pull request itself.
+
+### When GitHub refuses to merge the pull request
+
+GitHub applies the rules of the base to the pull request. When GitHub refuses the merge, the step
+fails, and the base and develop stay as they were. The message of the step says what to do:
+
+| GitHub's answer | What the message says |
+|---|---|
+| An approving review is required | Approve the pull request on GitHub, with the link to the pull request. |
+| One required check is expected or failing | The name of the check. Run the step again once the check passes. |
+| Several required checks have not succeeded | GitHub counts the checks and does not name them. The message links the pull request, which lists them. |
+| Anything else | GitHub's answer and the link to the pull request. |
+
+The message always includes GitHub's answer as GitHub sent it, because GitHub can change its
+wording.
+
+GitHub also refuses to merge a pull request that is a draft, in a repository with or without
+rules. Mark the pull request as ready for review, or close it, before the deploy.
+
+### The `pr` input
+
+Without `pr`, the action finds the pull request by the release branch. That fits a run that is
+started on the release branch.
+
+A run that is started on the base branch passes the number of the pull request in `pr`. The
+action then reads that pull request and checks three things before it merges anything:
+
+- The pull request targets `base-branch`.
+- The pull request comes from a branch of this repository, not from a fork.
+- That branch is the one in `branch`. `branch` stays required.
+
+With `pr`, the action never reads the release branch by name. It reads the version files at the
+pull request's commit, and it merges the pull request at that commit.
+
+- If the pull request is open, the action goes through the four stages above.
+- If the pull request is already merged, the run is a retry. The action checks that the base
+  contains the pull request's commit, then follows the retry rules of stage 3 of
+  [What it does](#what-it-does). The retry works after the repository deleted the release branch.
+- If the pull request was closed without a merge, the action refuses it.
+
 ## Both merges or neither
 
 The merge endpoint has no dry run. It writes the merge commit straight to the branch that it is
@@ -159,6 +243,20 @@ develop again, and its message says which of these cases it found:
 
 With no develop branch, the first four cases apply to the base alone.
 
+With a pull request, the base and develop change in two writes, and GitHub cannot apply them
+together. First GitHub merges the pull request, which moves the base. Then the action moves
+develop. Two things keep the base from holding a release that develop cannot receive:
+
+- The action tries both merges on temporary branches before it merges the pull request. A
+  conflict stops the run while the base and develop are as they were.
+- If the second write fails for another reason, the message says that the base has the release
+  and that develop does not have it yet. The next run finds the release on the base and merges
+  only into develop.
+
+GitHub merges the pull request into the base's tip at that moment. If the base received a commit
+after the action read it, the merge commit contains that commit too. The update of stage 5 would
+have refused that base.
+
 The action deletes the temporary branches when the step ends, whether the step passed or failed.
 If a temporary branch cannot be deleted, the step logs a warning. A run that is cancelled during
 the few seconds that the temporary branches exist can also leave them behind. Nothing reads the
@@ -194,7 +292,18 @@ change that first. Then run the step again. The next run handles these cases:
   and the caller goes on to the build. See [When a merge conflicts](#when-a-merge-conflicts).
 - If the base contains the release branch and develop does not contain the base, the next run
   merges the base into develop and moves only develop. A merge by hand that stopped after the
-  base leaves this state.
+  base leaves this state. So does a run that merged the pull request and then failed to move
+  develop.
+- After the pull request is merged, by the action or by hand, the base contains the release
+  branch. The next run does not look for a pull request and merges nothing into the base.
+
+A repository with "Automatically delete head branches" turned on deletes the release branch right
+after the merge of the pull request. The rest of that run is not affected, because the action and
+the caller use commits, not the name of the release branch. A new run that is started on the
+release branch cannot start while the branch is gone. Click **Restore branch** on the pull request
+first
+([GitHub docs](https://docs.github.com/en/repositories/configuring-branches-and-merges-in-your-repository/managing-branches-in-your-repository/deleting-and-restoring-branches-in-a-pull-request)).
+A run that is started on the base branch and passes `pr` needs no restore.
 
 ## When a merge conflicts
 
@@ -240,6 +349,23 @@ Click **Restore branch** on the pull request
 ([GitHub docs](https://docs.github.com/en/repositories/configuring-branches-and-merges-in-your-repository/managing-branches-in-your-repository/deleting-and-restoring-branches-in-a-pull-request))
 to bring the release branch back at its last commit.
 
+### A conflict when the release has a pull request
+
+The base may only accept the release through the pull request, so the conflict is not resolved on
+the base. Which branch to change depends on the merge that conflicted:
+
+- **The release branch into the base.** Merge the base into the release branch, resolve the
+  conflict and push the release branch. The pull request then has no conflict. Start the deploy
+  again on the release branch. If the rules of the base drop an approval when a commit is pushed,
+  the pull request needs its approval again first.
+- **The base into develop.** Merge the release branch into develop by hand, resolve the conflict
+  and push develop. Then run the step again. Develop then holds the lines that conflicted, so the
+  base merges into it.
+
+The message of the step gives the instruction for the merge that conflicted.
+
+### The message in the log
+
 When a merge conflicts, the step prints this message to the log. It is one line, wrapped here:
 
 ```
@@ -265,6 +391,8 @@ Every other failure prints no marker, and the action moves neither branch. For e
 - The action refused the version or a branch.
 - A branch received a commit while the merges were being made.
 - A branch rule refused the update.
+- The base requires a pull request, and the release has none.
+- GitHub refused to merge the pull request.
 - GitHub refused a merge for a reason that is not a conflict.
 
 The error message of the step says which one happened, and whether running the step again is
@@ -362,10 +490,11 @@ Without `head`, the action merges the tip that it reads when the step runs.
 |---|---|---|---|
 | `branch` | yes | | The release branch to merge, e.g. `release/M26.jigglypuff`. A branch name, not a commit hash. |
 | `head` | no | | The commit that the release branch has to be at, as a full hash. Pass `github.sha`, the commit that the run was started on. When it is empty, the action does not compare the tip with anything. See [The branches and the commit that is merged](#the-branches-and-the-commit-that-is-merged). |
+| `pr` | no | | The number of the release's pull request, from `branch` into `base-branch`. Pass it in a run that is not started on the release branch. When it is empty, the action looks for the open pull request of `branch`. See [The `pr` input](#the-pr-input). |
 | `version` | yes | | The version being released: three or four numbers separated by dots. |
 | `base-branch` | no | `main` | The branch that the release is merged into. It is `main`, or `master` where that is the repository's name for it. |
 | `develop-branch` | no | `develop` | The branch that the base is merged back into. Leave it empty for a repository without a develop branch, and only the first merge is made. Write `develop-branch: ''` in the caller's workflow file, and do not pass it through a `workflow_dispatch` input. A dispatch input that is left empty takes the default of that dispatch input, so the action would not receive the empty value. |
-| `token` | no | `github.token` | The token for the merges, the temporary branches, the update and the reads. The job needs the `contents: write` permission. See [The token](#the-token). |
+| `token` | no | `github.token` | The token for the merges, the temporary branches, the update and the reads. The job needs the `contents: write` and `pull-requests: read` permissions. See [The token](#the-token). |
 
 ## Outputs
 
@@ -436,12 +565,29 @@ the plugin repositories lint their workflows with actionlint 1.7, which does not
 
 ## The token
 
-With the default token, the job needs the `contents: write` permission. Another token needs
-write access to the repository's contents. The action uses the token for:
+With the default token, the job needs two permissions:
+
+```yaml
+permissions:
+  contents: write
+  pull-requests: read
+```
+
+Another token needs write access to the repository's contents and read access to its pull
+requests. The action uses the token for:
 
 - the two merges, and the temporary branches that they are made on;
 - the update that moves the base and develop;
-- the reads of the branches, the tag, the release and the files.
+- the merge of the release's pull request, which `contents: write` allows;
+- the reads of the branches, the tag, the release, the files and the rules of the base;
+- the read of the release's pull request, which needs `pull-requests: read` in a private
+  repository.
+
+A job that has `contents: write` alone still works in a repository whose base accepts a merge
+with no pull request. In a private repository, the action cannot list the pull requests with that
+token. The step logs a warning and merges as it does for a release with no pull request. If a
+rule of the base requires a pull request, the step fails, and the message names the missing
+permission.
 
 The action gives the token only to the API client of
 [actions/github-script](https://github.com/actions/github-script). It never passes the token to
@@ -456,9 +602,13 @@ The default `github.token` is enough when the repository's rules allow two thing
 The repository's rules are its rulesets and its branch protection rules. This is how they apply
 to the action:
 
-- The action makes the merges through the API and opens no pull request. If a rule makes the base
-  branch accept only pull requests, GitHub refuses the update, unless the actor behind the token
-  is on the rule's bypass list.
+- If a rule makes the base branch accept only pull requests, the release needs a pull request
+  from the release branch into the base. The action merges that pull request and opens none
+  itself. `github.token` can merge a pull request that meets the rules, with no bypass list. This
+  was tested under a ruleset that requires an approval and under one that requires a status check.
+- The older branch protection is not in the rules that the action reads. If it makes the base
+  accept only pull requests and the release has none, GitHub refuses the update of stage 5. The
+  message of the step then says to open the pull request.
 - A rule that restricts who creates branches stops the action from creating the temporary
   branches, unless the actor behind the token is on that rule's bypass list.
 - A rule that requires signed commits is satisfied, because GitHub signs the merge commits that
@@ -472,8 +622,9 @@ to the action:
   branches, for the few seconds that they exist. Exclude `release-merge/**` in that workflow's
   branch filter.
 
-The token does not approve the release. The caller puts the job in an environment with required
-reviewers. The release branch reaches this step after its review and its QA approval.
+The token does not approve the release. A person approves the pull request on GitHub, where the
+base requires that. The caller can also put the job in an environment with required reviewers. The
+release branch reaches this step after its review and its QA approval.
 
 If the repository's rules need another actor, pass a GitHub App installation token that is created
 in the run. Do not pass a personal access token.
