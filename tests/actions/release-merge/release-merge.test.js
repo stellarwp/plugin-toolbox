@@ -142,8 +142,9 @@ const PULL_MERGE = {
     status: 405,
     body: { message: 'Repository rule violations found\n\n3 of 3 required status checks have not succeeded: 2 expected and 1 failing.\n\n' },
   },
-  draft: { status: 405, body: { message: 'Pull Request is still a draft' } },
+  method: { status: 405, body: { message: 'Merge commits are not allowed on this repository.' } },
   moved: { status: 409, body: { message: 'Head branch was modified. Review and try the merge again.' } },
+  unanswered: { status: 502, body: { message: 'Server Error' } },
 }
 
 /**
@@ -348,6 +349,7 @@ function holds(tip, head = TIP['release/M26.test']) {
  * @param {object}   options.move     What the mutation that moves the branches is answered with.
  * @param {object[]} options.pulls    The open pull requests from the release branch into main.
  * @param {object}   options.rules    What reading the rules of main is answered with.
+ * @param {object}   options.developRules What reading the rules of develop is answered with.
  * @param {object[]} options.extra    Any other rule.
  *
  * @returns {object[]} The rules.
@@ -362,6 +364,7 @@ function repositoryWith({
   move = MOVE.done,
   pulls = [],
   rules = { body: [] },
+  developRules = { body: [] },
   extra = [],
 } = {}) {
   return [
@@ -371,6 +374,7 @@ function repositoryWith({
     { method: 'GET', path: API.compare(TIP.main), body: { status: 'diverged' } },
     { method: 'GET', path: API.pulls(), body: pulls },
     { method: 'GET', path: API.rules(), ...rules },
+    { method: 'GET', path: API.rules('develop'), ...developRules },
     merges(answers),
     { method: 'POST', path: API.refs, ...tempBranch },
     { method: 'DELETE', path: API.ref(TEMP.main), ...cleanup },
@@ -1672,7 +1676,7 @@ describe('release-merge', () => {
 
       it("gives GitHub's answer and the pull request's link when GitHub refuses the merge for any other reason", async (t) => {
         for (const [answer, text] of [
-          [PULL_MERGE.draft, 'HTTP 405\\): Pull Request is still a draft\\.'],
+          [PULL_MERGE.method, 'HTTP 405\\): Merge commits are not allowed on this repository\\.'],
           [PULL_MERGE.moved, 'HTTP 409\\): Head branch was modified\\. Review and try the merge again\\.'],
         ]) {
           const { github } = await octokitFor(withPull({ answer }))
@@ -1688,43 +1692,214 @@ describe('release-merge', () => {
         }
       })
 
-      it('says that the base has the release and develop does not when the merge into develop fails after the pull request was merged', async (t) => {
-        // The base moved between the trial merge and the merge of the pull request, so the merge of
-        // the real merge commit into develop conflicts although the trial one did not.
-        const { github, requests } = await octokitFor(withPull({ merges: [MERGE.main, MERGE.develop, MERGE.conflict] }))
-        const { core, outputs, logged } = await coreWithOutputs(t)
-
-        await assert.rejects(runMerge({ github, core, env: mergeEnv() }), (error) => {
-          assert.match(
-            error.message,
-            /^Merging main into develop stopped on a conflict\. Merge main into develop by hand, resolve the conflict and push develop\. Then run this step again: it finds the merges done and goes on with the release\. If GitHub deleted release\/M26\.test when the pull request was merged, restore the branch on the pull request first\. main has the release, because pull request #42 was merged, and develop does not have it yet\.$/
-          )
-          assert.doesNotMatch(error.message, /Nothing was merged/)
-
-          return true
-        })
-
-        assert.match(logged(), /^MERGE_CONFLICT: merging main into develop conflicted\./m)
-        assert.strictEqual(outputs().conflict, 'develop')
-        assert.deepStrictEqual(written(requests).slice(-3), [
-          `DELETE ${API.ref(TEMP.main)}`,
-          `DELETE ${API.ref(TEMP.develop)}`,
-          `DELETE ${API.ref(TEMP_AFTER_PULL)}`,
-        ])
-      })
-
-      it('does not say nothing was merged when develop cannot be moved after the pull request was merged', async (t) => {
-        const { github } = await octokitFor(withPull({ move: MOVE.unanswered }))
+      it('refuses a draft pull request before any write, and says to mark it as ready', async (t) => {
+        const { github, requests } = await octokitFor(repositoryWith({ pulls: [pull({ draft: true })] }))
         const { core } = await coreWithOutputs(t)
 
         await assert.rejects(runMerge({ github, core, env: mergeEnv() }), (error) => {
-          assert.match(
+          assert.strictEqual(
             error.message,
-            /^GitHub did not move develop: HTTP 502: Server Error\. main has the release, because pull request #42 was merged, and develop does not have it yet\./
+            'Pull request #42 is a draft, and GitHub does not merge a draft. Mark the pull request as ready for review ' +
+              '(https://github.com/stellarwp/plugin/pull/42), then run this step again. ' +
+              'Nothing was merged: main and develop are as they were.'
           )
-          assert.doesNotMatch(error.message, /Nothing was merged/)
 
           return true
+        })
+        assert.deepStrictEqual(written(requests), [])
+      })
+
+      it("takes the pull request of this repository when a fork's pull request has the same branch name", async (t) => {
+        // The head filter names the owner, and a fork inside the same organization has that owner too.
+        const fork = pull({ number: 7, html_url: 'https://github.com/stellarwp/plugin/pull/7', head: { ...pull().head, repo: { full_name: 'stellarwp/plugin-fork' } } })
+        const { github, requests } = await octokitFor(withPull({ pulls: [fork, pull()] }))
+        const { core, outputs } = await coreWithOutputs(t)
+
+        await runMerge({ github, core, env: mergeEnv() })
+
+        assert.ok(written(requests).includes(`PUT ${API.pullMerge(PULL_NUMBER)}`), written(requests).join('\n'))
+        assert.strictEqual(outputs()['base-sha'], PULL_MERGED)
+      })
+
+      it('merges without a pull request when the only one with that branch name comes from a fork', async (t) => {
+        const fork = pull({ number: 7, head: { ...pull().head, repo: { full_name: 'stellarwp/plugin-fork' } } })
+        const { github, requests } = await octokitFor(repositoryWith({ pulls: [fork] }))
+        const { core, outputs } = await coreWithOutputs(t)
+
+        await runMerge({ github, core, env: mergeEnv() })
+
+        assert.ok(!written(requests).some((line) => line.startsWith('PUT ')), written(requests).join('\n'))
+        assert.strictEqual(outputs()['base-sha'], MERGED.main)
+      })
+
+      it('stops before any write when develop only takes pull requests, and says to leave develop-branch empty', async (t) => {
+        // The merge of the pull request cannot be taken back. If develop refused its merge after
+        // that, every run would leave the release on the base and fail.
+        const { github, requests } = await octokitFor(withPull({ developRules: { body: [PULL_REQUEST_RULE] } }))
+        const { core } = await coreWithOutputs(t)
+
+        await assert.rejects(runMerge({ github, core, env: mergeEnv() }), (error) => {
+          assert.strictEqual(
+            error.message,
+            "develop only takes changes through a pull request, so this step cannot merge main back into develop. Pass `develop-branch: ''` " +
+              'to this action, and bring the release into develop with a pull request from main after the release. ' +
+              'Nothing was merged: main and develop are as they were.'
+          )
+
+          return true
+        })
+        assert.deepStrictEqual(written(requests), [])
+      })
+
+      it('goes on when the pull request merge got no answer and the pull request turns out to be merged', async (t) => {
+        const { github, requests } = await octokitFor(
+          withPull({
+            answer: PULL_MERGE.unanswered,
+            extra: [{ method: 'GET', path: API.pull(PULL_NUMBER), body: pull({ state: 'closed', merged: true, merge_commit_sha: PULL_MERGED }) }],
+          })
+        )
+        const { core, outputs, logged } = await coreWithOutputs(t)
+
+        await runMerge({ github, core, env: mergeEnv() })
+
+        assert.match(
+          logged(),
+          /::warning::The merge of pull request #42 failed \(HTTP 502: Server Error\), but GitHub merged the pull request\./
+        )
+        assert.strictEqual(outputs()['base-sha'], PULL_MERGED)
+        assert.deepStrictEqual(movesAsked(requests), [[{ name: 'refs/heads/develop', beforeOid: TIP.develop, afterOid: DEVELOP_AFTER_PULL }]])
+      })
+
+      it('says nothing was merged when the pull request merge got no answer and the pull request is still open', async (t) => {
+        const { github } = await octokitFor(
+          withPull({ answer: PULL_MERGE.unanswered, extra: [{ method: 'GET', path: API.pull(PULL_NUMBER), body: pull() }] })
+        )
+        const { core } = await coreWithOutputs(t)
+
+        await assert.rejects(
+          runMerge({ github, core, env: mergeEnv() }),
+          /^Error: GitHub did not merge pull request #42 \(HTTP 502: Server Error\)\. The pull request is still open \(https:\/\/github\.com\/stellarwp\/plugin\/pull\/42\)\. Nothing was merged: main and develop are as they were\. Run this step again\.$/
+        )
+      })
+
+      it('does not say nothing was merged when the pull request merge got no answer and the pull request cannot be read', async (t) => {
+        const { github } = await octokitFor(withPull({ answer: PULL_MERGE.unanswered }))
+        const { core } = await coreWithOutputs(t)
+
+        await assert.rejects(runMerge({ github, core, env: mergeEnv() }), (error) => {
+          assert.strictEqual(
+            error.message,
+            'The merge of pull request #42 failed (HTTP 502: Server Error), and whether GitHub merged the pull request could not be ' +
+              'confirmed. Check the pull request (https://github.com/stellarwp/plugin/pull/42) before running this step again.'
+          )
+
+          return true
+        })
+      })
+
+      describe('after the pull request was merged', () => {
+        /** What every failure message says from then on, in place of "Nothing was merged". */
+        const BASE_HAS_IT = 'main has the release, because pull request #42 was merged, and develop does not have it yet.'
+        const RESTORE = 'If GitHub deleted release/M26.test when the pull request was merged, restore the branch on the pull request before the next run.'
+
+        /** Each way the merge into develop can fail once the base holds the release. */
+        const FAILURES = {
+          'the merge into develop conflicts': { merges: [MERGE.main, MERGE.develop, MERGE.conflict] },
+          'the temporary branch already holds the merge commit': { merges: [MERGE.main, MERGE.develop, MERGE.done] },
+          'the merge is made on another commit': {
+            merges: [MERGE.main, MERGE.develop, { status: 201, body: mergeCommit(DEVELOP_AFTER_PULL, [TAG_COMMIT, PULL_MERGED]) }],
+          },
+          'the third temporary branch cannot be created': {
+            tempBranch: { responses: [{ status: 201, body: {} }, { status: 201, body: {} }, { status: 422, body: { message: 'Reference update failed' } }] },
+          },
+          'the repository cannot be read': { repository: { status: 500, body: { message: 'boom' } } },
+          'the update got no answer and develop is where it was': { move: MOVE.unanswered },
+          'the update is refused by a rule': { move: MOVE.restricted },
+          'develop received a commit': {
+            move: MOVE.moved,
+            developLater: TAG_COMMIT,
+            extra: [{ method: 'GET', path: API.compare(TAG_COMMIT, DEVELOP_AFTER_PULL), body: { status: 'diverged' } }],
+          },
+          'develop cannot be read after a failed update': { move: MOVE.unanswered, developLater: { status: 500, body: { message: 'boom' } } },
+        }
+
+        function rulesFor({ repository, developLater, ...options }, base = withPull) {
+          let rules = base(options)
+          if (repository !== undefined) {
+            rules = rules.map((rule) => (rule.path === API.repository ? { ...rule, ...repository } : rule))
+          }
+
+          return developLater === undefined ? rules : readAgain(rules, { develop: developLater })
+        }
+
+        for (const [name, failure] of Object.entries(FAILURES)) {
+          it(`says that the base has the release, and to restore the release branch, when ${name}`, async (t) => {
+            const { github, requests } = await octokitFor(rulesFor(failure))
+            const { core } = await coreWithOutputs(t)
+
+            await assert.rejects(runMerge({ github, core, env: mergeEnv() }), (error) => {
+              // When develop cannot be read, the message does not say what develop holds.
+              assert.ok(error.message.includes('main has the release, because pull request #42 was merged'), error.message)
+              assert.ok(error.message.includes(RESTORE), error.message)
+              assert.doesNotMatch(error.message, /Nothing was merged/)
+
+              return true
+            })
+            // Every temporary branch that was created is deleted: the two of the trial merges, and
+            // the third one unless GitHub refused to create it.
+            const third = name === 'the third temporary branch cannot be created' ? [] : [`DELETE ${API.ref(TEMP_AFTER_PULL)}`]
+            assert.deepStrictEqual(
+              written(requests).filter((line) => line.startsWith('DELETE ')),
+              [`DELETE ${API.ref(TEMP.main)}`, `DELETE ${API.ref(TEMP.develop)}`, ...third]
+            )
+          })
+        }
+
+        it('prints the MERGE_CONFLICT marker for develop, with the merge to make by hand', async (t) => {
+          const { github } = await octokitFor(rulesFor(FAILURES['the merge into develop conflicts']))
+          const { core, outputs, logged } = await coreWithOutputs(t)
+
+          await assert.rejects(runMerge({ github, core, env: mergeEnv() }), (error) => {
+            assert.strictEqual(
+              error.message,
+              'Merging main into develop stopped on a conflict. Merge main into develop by hand, resolve the conflict and push develop. ' +
+                `Then run this step again: it finds the merges done and goes on with the release. ${BASE_HAS_IT} ${RESTORE}`
+            )
+
+            return true
+          })
+          assert.match(logged(), /^MERGE_CONFLICT: merging main into develop conflicted\./m)
+          assert.strictEqual(outputs().conflict, 'develop')
+        })
+
+        it('says to leave develop-branch empty when develop turns out to only take pull requests', async (t) => {
+          const refused = {
+            body: {
+              data: { updateRefs: null },
+              errors: [{ type: 'UNPROCESSABLE', path: ['updateRefs'], message: "Branch 'refs/heads/develop' is protected: Changes must be made through a pull request.." }],
+            },
+          }
+          const { github } = await octokitFor(rulesFor({ move: refused }))
+          const { core } = await coreWithOutputs(t)
+
+          await assert.rejects(
+            runMerge({ github, core, env: mergeEnv() }),
+            /^Error: GitHub did not move develop: Branch 'refs\/heads\/develop' is protected: Changes must be made through a pull request\. main has the release, because pull request #42 was merged, and develop does not have it yet\. .*develop only takes changes through a pull request\. Pass `develop-branch: ''` to this action, and bring the release into develop with a pull request from main\.$/
+          )
+        })
+
+        it('does not mention the release branch when the run named the pull request with pr', async (t) => {
+          const withInput = (options) =>
+            withPull({ ...options, pulls: [], extra: [{ method: 'GET', path: API.pull(PULL_NUMBER), body: pull() }, ...(options.extra ?? [])] })
+          const { github } = await octokitFor(rulesFor(FAILURES['the merge into develop conflicts'], withInput))
+          const { core } = await coreWithOutputs(t)
+
+          await assert.rejects(runMerge({ github, core, env: mergeEnv({ INPUT_PR: '42' }) }), (error) => {
+            assert.ok(error.message.endsWith(BASE_HAS_IT), error.message)
+            assert.doesNotMatch(error.message, /restore/)
+
+            return true
+          })
         })
       })
 
@@ -1806,20 +1981,43 @@ describe('release-merge', () => {
       })
 
       it('merges as before, with a warning, when the token may not list the pull requests', async (t) => {
+        for (const refused of [
+          { status: 403, body: { message: 'Resource not accessible by integration' } },
+          { status: 404, body: { message: 'Not Found' } },
+        ]) {
+          const { github, requests } = await octokitFor(
+            repositoryWith().map((rule) => (rule.path === API.pulls() ? { method: 'GET', path: API.pulls(), ...refused } : rule))
+          )
+          const { core, outputs, logged } = await coreWithOutputs(t)
+
+          await runMerge({ github, core, env: mergeEnv() })
+
+          assert.ok(
+            logged().includes(
+              `::warning::The pull requests of stellarwp/plugin could not be listed (HTTP ${refused.status}): ${refused.body.message}. ` +
+                'The step goes on as if release/M26.test had no pull request into main. To merge a release through its pull request, ' +
+                'give the job `pull-requests: read`.'
+            ),
+            logged()
+          )
+          assert.strictEqual(movesAsked(requests).length, 1)
+          assert.strictEqual(outputs()['base-sha'], MERGED.main)
+        }
+      })
+
+      it('names the missing permission when a protection the rules do not list refuses the update and the pull requests could not be listed', async (t) => {
         const refused = { status: 403, body: { message: 'Resource not accessible by integration' } }
-        const { github, requests } = await octokitFor(
-          repositoryWith().map((rule) => (rule.path === API.pulls() ? { method: 'GET', path: API.pulls(), ...refused } : rule))
+        const { github } = await octokitFor(
+          repositoryWith({ move: MOVE.protected }).map((rule) =>
+            rule.path === API.pulls() ? { method: 'GET', path: API.pulls(), ...refused } : rule
+          )
         )
-        const { core, outputs, logged } = await coreWithOutputs(t)
+        const { core } = await coreWithOutputs(t)
 
-        await runMerge({ github, core, env: mergeEnv() })
-
-        assert.match(
-          logged(),
-          /::warning::The pull requests of stellarwp\/plugin could not be listed \(HTTP 403\): Resource not accessible by integration\. The step goes on as if release\/M26\.test had no pull request into main\. To merge a release through its pull request, give the job `pull-requests: read`\./
+        await assert.rejects(
+          runMerge({ github, core, env: mergeEnv() }),
+          /Changes must be made through a pull request\. Nothing was merged: main and develop are as they were\. This step could not list the pull requests of stellarwp\/plugin \(HTTP 403\), so it does not know whether release\/M26\.test has one\. Give the job `pull-requests: read`, make sure release\/M26\.test has an approved pull request into main, then run this step again\.$/
         )
-        assert.strictEqual(movesAsked(requests).length, 1)
-        assert.strictEqual(outputs()['base-sha'], MERGED.main)
       })
 
       it('names the missing permission when the base requires a pull request and the pull requests could not be listed', async (t) => {
@@ -1931,7 +2129,7 @@ describe('release-merge', () => {
 
         await assert.rejects(
           runMerge({ github, core, env: mergeEnv({ INPUT_PR: '42', INPUT_HEAD: head }) }),
-          /release\/M26\.test is at aaaa.*, not at 9999.*, the commit this run was started on/s
+          /^Error: Pull request #42 is at aaaaaaa, not at 9999999, the commit that head names\. In a run started on the base branch, github\.sha is a commit of the base: leave head empty there, or pass the commit of the pull request that was reviewed\. Nothing was merged\.$/
         )
         assert.deepStrictEqual(written(requests), [])
       })
@@ -1963,12 +2161,47 @@ describe('release-merge', () => {
 
         await assert.rejects(
           runMerge({ github, core, env: mergeEnv({ INPUT_PR: '42' }) }),
-          /Pull request #42 is merged, but main, at bbbbbbb, does not hold its commit aaaaaaa\. Nothing was merged: main and develop are as they were\./
+/^Error: Pull request #42 is merged, but main, at bbbbbbb, does not contain its commit aaaaaaa\. The pull request was squashed or rebased, or main was reset since\. This step only goes on from a merge commit, so finish the release by hand or release another version\. Nothing was merged: main and develop are as they were\.$/
         )
         assert.deepStrictEqual(written(requests), [])
       })
 
+      it('merges the pull request and then into develop, like a run that found the pull request by its branch', async (t) => {
+        const after = { status: 201, body: mergeCommit(TAG_COMMIT, [TIP.develop, PULL_MERGED]) }
+        const { github, requests } = await octokitFor(
+          withPullInput({ merges: [MERGE.main, MERGE.develop, after], extra: [{ method: 'DELETE', path: API.ref(TEMP_AFTER_PULL), status: 204 }] })
+        )
+        const { core, outputs } = await coreWithOutputs(t)
+
+        await runMerge({ github, core, env: mergeEnv({ INPUT_PR: '42' }) })
+
+        assert.deepStrictEqual(movesAsked(requests), [[{ name: 'refs/heads/develop', beforeOid: TIP.develop, afterOid: TAG_COMMIT }]])
+        assert.strictEqual(outputs()['base-sha'], PULL_MERGED)
+        assert.ok(!requested(requests).includes(`GET ${API.pulls()}`), requested(requests).join('\n'))
+      })
+
+      it('says to start the deploy again, without naming a branch to start it on, when the release conflicts with the base', async (t) => {
+        const { github } = await octokitFor(withPullInput({ merges: [MERGE.conflict] }))
+        const { core, logged } = await coreWithOutputs(t)
+
+        await assert.rejects(runMerge({ github, core, env: mergeEnv({ INPUT_PR: '42' }) }), /stopped on a conflict/)
+        assert.match(logged(), /can be merged\. Then start the deploy again\. Nothing was merged: main and develop are as they were\.$/m)
+      })
+
+      it('names the missing permission when the token may not read the pull request', async (t) => {
+        const { github } = await octokitFor(
+          repositoryWith({ extra: [{ method: 'GET', path: API.pull(PULL_NUMBER), status: 403, body: { message: 'Resource not accessible by integration' } }] })
+        )
+        const { core } = await coreWithOutputs(t)
+
+        await assert.rejects(
+          runMerge({ github, core, env: mergeEnv({ INPUT_PR: '42' }) }),
+          /^Error: Reading pull request #42 failed \(HTTP 403\): Resource not accessible by integration\. The job needs `pull-requests: read` for that read\. Nothing was merged\.$/
+        )
+      })
+
       it('refuses a pull request that was closed without being merged', async (t) => {
+
         const { github, requests } = await octokitFor(withPullInput({ given: pull({ state: 'closed' }) }))
         const { core } = await coreWithOutputs(t)
 

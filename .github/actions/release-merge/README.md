@@ -168,8 +168,11 @@ answer:
 Every one of these messages also includes GitHub's answer as GitHub sent it, because GitHub can
 change its wording.
 
-GitHub refuses to merge a pull request that is a draft, whether or not the base has rules. Before
-the deploy, mark the pull request as ready for review or close it.
+GitHub does not merge a pull request that is a draft, whether or not the base has rules. The
+action refuses a draft before it creates a temporary branch. Before the deploy, mark the pull
+request as ready for review or close it.
+
+The repository has to allow merge commits, because the action asks for no other kind of merge.
 
 ### The `pr` input
 
@@ -190,11 +193,16 @@ true, the step fails before it merges anything.
 With `pr`, the action never reads the release branch by name. The action reads the version files
 at the head commit of the pull request, and merges the pull request at that commit.
 
+In a run that is started on the base branch, leave `head` empty. `github.sha` is then a commit of
+the base, so the action would refuse the pull request. The merge is still made only at the commit
+that the action read.
+
 - If the pull request is open, the action goes on as the list above describes.
 - If the pull request is already merged, the run is a retry. The action checks that the base
   contains the head commit of the pull request. Then the action follows the retry rules of
   stage 3 of [What it does](#what-it-does). The retry works after the repository deleted the
-  release branch.
+  release branch. If someone merged the pull request with a squash or a rebase, the base does not
+  contain that commit, and the action refuses the retry.
 - If the pull request was closed without a merge, the action refuses the pull request.
 
 ## Both merges or neither
@@ -312,8 +320,8 @@ change that first. Then run the step again. The next run handles these cases:
 A repository with "Automatically delete head branches" turned on deletes the release branch right
 after the merge of the pull request. The rest of that run is not affected, because the action and
 the caller use commits, not the name of the release branch. A new run that is started on the
-release branch cannot start while the branch is gone. Click **Restore branch** on the pull request
-first
+release branch cannot start while the branch is gone, and a re-run of the failed job fails in
+this step, which reads the branch. Click **Restore branch** on the pull request first
 ([GitHub docs](https://docs.github.com/en/repositories/configuring-branches-and-merges-in-your-repository/managing-branches-in-your-repository/deleting-and-restoring-branches-in-a-pull-request)).
 A run that is started on the base branch and passes `pr` needs no restore.
 
@@ -375,6 +383,11 @@ the base. The branch to change depends on the merge that conflicted:
 - **The base into develop.** Merge the release branch into develop by hand, resolve the conflict
   and push develop. After that, the merge of the base into develop has no conflict. Then run the
   step again.
+
+- **The base into develop, after the pull request is merged.** This happens when the base
+  received a commit between the trial merge and the merge of the pull request. The base then has
+  the release, and the message of the step says so. Merge the base into develop by hand, resolve
+  the conflict and push develop. Then run the step again.
 
 The message of the step gives the instruction for the merge that conflicted.
 
@@ -506,7 +519,7 @@ Without `head`, the action merges the tip that it reads when the step runs.
 | Input | Required | Default | What it is |
 |---|---|---|---|
 | `branch` | yes | | The release branch to merge, e.g. `release/M26.jigglypuff`. A branch name, not a commit hash. |
-| `head` | no | | The commit that the release branch has to be at, as a full hash. Pass `github.sha`, the commit that the run was started on. When it is empty, the action does not compare the tip with anything. See [The branches and the commit that is merged](#the-branches-and-the-commit-that-is-merged). |
+| `head` | no | | The commit that the release branch has to be at, as a full hash. Pass `github.sha`, the commit that the run was started on. When it is empty, the action does not compare the tip with anything. Leave it empty in a run that is started on the base branch. See [The branches and the commit that is merged](#the-branches-and-the-commit-that-is-merged). |
 | `pr` | no | | The number of the pull request that merges `branch` into `base-branch`. Pass it in a run that is started on the base branch. When it is empty, the action looks for the open pull request of `branch`. See [The `pr` input](#the-pr-input). |
 | `version` | yes | | The version being released: three or four numbers separated by dots. |
 | `base-branch` | no | `main` | The branch that the release is merged into. It is `main`, or `master` where that is the repository's name for it. |
@@ -520,7 +533,7 @@ Without `head`, the action merges the tip that it reads when the step runs.
 | `version` | The version, as the action validated it. |
 | `branch` | The release branch that was merged. |
 | `base-sha` | The commit on the base branch that contains the release branch. When the action merges, this is the merge commit. On a retry that finds the merge done, this is the commit that the tag points at if the version is published, and the base's tip otherwise. Check out this commit and build from it, and pass it to release-publish as `target`. |
-| `conflict` | The branch that could not receive a merge because of a conflict, or empty. A conflict on either branch leaves both as they were. A conflict fails the step, so read this output with `continue-on-error`, or in a later step with `if: failure()`. |
+| `conflict` | The branch that could not receive a merge because of a conflict, or empty. A conflict on either branch leaves both as they were. The one exception is a conflict on develop after the pull request is merged, which leaves the release on the base. A conflict fails the step, so read this output with `continue-on-error`, or in a later step with `if: failure()`. |
 | `already-published` | `yes` when the GitHub release of the version already existed at the start of the step, that is, on a retry of a published release. `no` otherwise. See [Reading `already-published`](#reading-already-published). |
 
 ### Reading `already-published`
@@ -626,9 +639,16 @@ to the action:
   itself. `github.token` can merge a pull request that meets the rules, with no bypass list. That
   merge was tested under a ruleset that requires an approval, and under a ruleset that requires a
   status check.
+- The action does not take a bypass list into account. The rulesets that the action reads do not
+  say who can bypass them. So if a ruleset requires a pull request on the base, the release needs
+  its pull request, also when the actor behind the token is on the bypass list of that ruleset.
+- If a ruleset requires a pull request on develop, pass `develop-branch: ''`, and bring the
+  release into develop with a pull request from the base after the release. With a pull request
+  for the release, the action reads the rulesets of develop too. If one of them requires a pull
+  request, the step fails before any branch changes.
 - The action reads the rulesets, and not the branch protection rules. If a branch protection rule
   makes the base accept only pull requests and the release has none, GitHub refuses the update of
-  stage 5. The message of the step then says to open the pull request.
+  stage 5, and the message of the step includes GitHub's answer.
 - A rule that restricts who creates branches stops the action from creating the temporary
   branches, unless the actor behind the token is on that rule's bypass list.
 - A rule that requires signed commits is satisfied, because GitHub signs the merge commits that
