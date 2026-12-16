@@ -648,7 +648,7 @@ to the action:
   request, the step fails before any branch changes.
 - The action reads the rulesets, and not the branch protection rules. If a branch protection rule
   makes the base accept only pull requests and the release has none, GitHub refuses the update of
-  stage 5, and the message of the step includes GitHub's answer.
+  stage 5. The message of the step then says to open the pull request.
 - A rule that restricts who creates branches stops the action from creating the temporary
   branches, unless the actor behind the token is on that rule's bypass list.
 - A rule that requires signed commits is satisfied, because GitHub signs the merge commits that
