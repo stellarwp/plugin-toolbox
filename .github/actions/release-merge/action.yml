@@ -13,9 +13,8 @@
 # branches first, so a conflict in that trial leaves both branches as they were. Then the action
 # merges the pull request, and merges its merge commit into develop. These are two writes. If the
 # second one fails, a conflict included, the base has the release, and the next run merges only
-# into develop. When another commit
-# reached the base before that run, the next run merges the pull request's merge commit into
-# develop and builds from it.
+# into develop. When another commit reached the base before that run, the next run merges the pull
+# request's merge commit into develop and builds from it.
 #
 # The checks and the merges live in release-merge.js, run by actions/github-script, so there is no
 # dependency to install and nothing to build. Everything goes through the GitHub API: the branch,

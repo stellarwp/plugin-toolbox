@@ -1295,8 +1295,8 @@ async function moveBranches({
  * The merge into develop is made again after the pull request is merged, on its merge commit. If
  * the base received a commit in between, that merge can still conflict, and the base then has the
  * release. If the second write fails, for that reason or another, the next run finds the release
- * on the base and merges only into develop. When another commit reached the base before that run, develop receives the
- * merge commit of the pull request, which findPullMerge finds and checks.
+ * on the base and merges only into develop. When another commit reached the base before that run,
+ * develop receives the merge commit of the pull request, which findPullMerge finds and checks.
  *
  * The `pr` input names the pull request, for a run that is not started on the release branch.
  * Without it, the action looks for the open pull request of the release branch.
