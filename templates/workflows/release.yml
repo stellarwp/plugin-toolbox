@@ -10,7 +10,9 @@ name: Release
 # A file to copy into .github/workflows/ of a plugin repository, not a workflow to call. Rename the
 # base branch below where it is `master`.
 #
-# The inputs are what the release dashboard sends for the deploy step: `branch` and `version`.
+# The inputs are what the release dashboard sends for the deploy step: `branch` and `version`, and
+# `request_id` when the workflow declares it and puts it in `run-name`, as below. A copy can drop
+# both.
 #
 # Run it locally: you cannot, it pushes to two branches and publishes a release. Start it by hand on
 # the release branch, as the dashboard does:
@@ -27,6 +29,14 @@ on:
         description: 'Version being released, e.g. 4.17.0'
         required: true
         type: string
+      # The release dashboard sends a code here and finds the run by its name when GitHub doesn't
+      # return the run id. The input is optional. A run started by hand leaves it empty and keeps the
+      # plain name.
+      request_id:
+        description: 'Set by the release dashboard to find this run'
+        required: false
+        type: string
+        default: ''
       # The dashboard and the packaging bot never send this input, so their runs always use the
       # default. A repository without Blacksmith changes the default to ubuntu-24.04.
       runs-on:
@@ -34,6 +44,8 @@ on:
         required: false
         type: string
         default: blacksmith-4vcpu-ubuntu-2404
+
+run-name: ${{ inputs.request_id && format('Release {0} · {1}', inputs.version, inputs.request_id) || format('Release {0}', inputs.version) }}
 
 # One deploy at a time for the whole repository, not one per release. Two releases prepared with the
 # same version would otherwise merge side by side, and the second would land its changes under a
