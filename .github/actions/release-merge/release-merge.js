@@ -490,9 +490,81 @@ async function findOpenPull({ github, core, owner, repo, branch, base, nothingMe
     }
 
     throw new Error(
-      `Looking for the pull request of ${branch} into ${base} failed (HTTP ${error?.status}): ${error?.message}. ${nothingMerged}`
+      `Looking for the pull request of ${branch} into ${base} failed (HTTP ${error?.status}): ${githubAnswer(error)}. ${nothingMerged}`
     )
   }
+}
+
+/**
+ * Looks for the commit that merged the release's pull request, on a retry that finds the release on
+ * the base and another commit on top of it.
+ *
+ * The merge of a pull request and the move of develop are two writes. When the second one fails,
+ * another pull request can reach the base before the next run. The base's tip is then not the
+ * commit that merged the release branch, but the merged pull request still names that commit.
+ *
+ * - With the `pr` input, the pull request is the one that runMerge read.
+ * - Without it, the pull request is the merged one among the closed pull requests from the release
+ *   branch into the base. It has to come from a branch of this repository and be at the release
+ *   branch's tip that runMerge read.
+ *
+ * The commit is used only when it merged the release branch, so its second parent is the release
+ * branch's tip, and when the base contains it.
+ *
+ * @param {object}      options
+ * @param {object}      options.github        The Octokit github-script supplies.
+ * @param {string}      options.owner         The repository owner.
+ * @param {string}      options.repo          The repository name.
+ * @param {string}      options.branch        The release branch.
+ * @param {string}      options.base          The base branch.
+ * @param {string}      options.branchSha     The release branch's tip as it was read.
+ * @param {string}      options.baseTip       The base's tip as it was read.
+ * @param {object|null} options.pull          The pull request that the `pr` input names, or null.
+ * @param {string}      options.nothingMerged The sentence that closes the error message.
+ *
+ * @throws {Error} When the closed pull requests cannot be listed for any reason but a missing
+ *                 permission, or a commit read or a comparison fails.
+ *
+ * @returns {Promise<{sha: string, number: number}|null>} The merge commit and the number of its pull
+ *          request, or null when no merged pull request names a commit that passes both checks.
+ */
+async function findPullMerge({ github, owner, repo, branch, base, branchSha, baseTip, pull, nothingMerged }) {
+  let merged = null
+  if (pull !== null) {
+    merged = pull.merged ? pull : null
+  } else {
+    try {
+      const { data } = await github.rest.pulls.list({ owner, repo, state: 'closed', head: `${owner}:${branch}`, base })
+      merged =
+        data.find(
+          (found) => found.head.repo?.full_name === `${owner}/${repo}` && found.merged_at != null && found.head.sha === branchSha
+        ) ?? null
+    } catch (error) {
+      // A token that may not list pull requests finds no merge commit, and the retry is refused
+      // as it is without a pull request.
+      if (error?.status === 403 || error?.status === 404) {
+        return null
+      }
+
+      throw new Error(
+        `Looking for the merged pull request of ${branch} into ${base} failed (HTTP ${error?.status}): ${githubAnswer(error)}. ${nothingMerged}`
+      )
+    }
+  }
+
+  const sha = merged?.merge_commit_sha
+  if (typeof sha !== 'string' || !COMMIT_PATTERN.test(sha)) {
+    return null
+  }
+  if (!(await commitMergesBranch({ github, owner, repo, branch, ref: branchSha, sha }))) {
+    return null
+  }
+  const label = `the merge commit of pull request #${merged.number}`
+  if (!(await commitContainsBranch({ github, owner, repo, branch: label, ref: sha, sha: baseTip }))) {
+    return null
+  }
+
+  return { sha, number: merged.number }
 }
 
 /**
@@ -591,6 +663,15 @@ async function mergePull({ github, core, owner, repo, pull, sha, base, nothingMe
         core.warning(`The merge of pull request #${pull.number} failed (${reason}), but GitHub merged the pull request.`)
 
         return now.merge_commit_sha
+      }
+
+      // Someone may have closed the pull request meanwhile. The next run refuses a closed pull
+      // request, so the message says to reopen it.
+      if (now.state !== 'open') {
+        throw new Error(
+          `GitHub did not merge pull request #${pull.number} (${reason}). The pull request was closed without being merged ` +
+            `(${pull.html_url}). ${nothingMerged} Reopen the pull request, then run this step again.`
+        )
       }
 
       throw new Error(
@@ -1041,7 +1122,8 @@ async function moveBranches({
  * merge of a pull request and the move of develop are two writes. Both merges are tried on the
  * temporary branches first, so a conflict still stops the run before any branch changes. If the
  * second write fails for another reason, the next run finds the release on the base and merges
- * only into develop.
+ * only into develop. When another commit reached the base before that run, develop receives the
+ * merge commit of the pull request, which findPullMerge finds and checks.
  *
  * The `pr` input names the pull request, for a run that is not started on the release branch.
  * Without it, the action looks for the open pull request of the release branch.
@@ -1318,12 +1400,18 @@ async function runMerge({ github, core, env }) {
     // retry would build the later release's code and publish it under this version, since the
     // caller's deploy and publish each skip what they find done. So when the version is already
     // published, the retry builds the commit the tag was made from, what was published, and the base
-    // moving on changes nothing; when it is not, the tip has to be the commit that merged the branch.
+    // moving on changes nothing. When it is not, the retry builds the commit that merged the branch:
     //
-    // A base that was fast-forwarded to the release branch has no merge commit: its tip is the
-    // branch's tip. A merge by hand leaves that when the branch already contains the base, as a
-    // hotfix cut from the base does, and a release cut from a develop that the base was merged back
-    // into. That tip holds nothing but the release, so the retry builds it.
+    // - The base's tip, when it is that merge commit.
+    // - The base's tip, when the base was fast-forwarded to the release branch. A merge by hand
+    //   leaves that when the branch already contains the base, as a hotfix cut from the base does,
+    //   and a release cut from a develop that the base was merged back into. That tip holds nothing
+    //   but the release.
+    // - The merge commit of the release's merged pull request, when the base has moved on since.
+    //   findPullMerge checks that it merged the branch and that the base contains it. Develop then
+    //   receives that commit, not the base's tip.
+    //
+    // Any other tip is refused.
     baseSha = baseMerge.sha
     if (!mergedBase) {
       if (tagged) {
@@ -1333,11 +1421,20 @@ async function runMerge({ github, core, env }) {
         baseTip !== branchSha &&
         !(await commitMergesBranch({ github, owner, repo, branch, ref: branchSha, sha: baseTip }))
       ) {
-        throw new Error(
-          `${base} already had ${branch} and has moved on since: its tip ${baseTip} is not the commit that merged ` +
-            `${branch}, so a build from it would publish other changes under ${version}. There is nothing left ` +
-            `to merge for ${version}; finish it by hand at the commit that merged ${branch} into ${base}, or ` +
-            `release another version. ${nothingMerged}`
+        const pullMerge = await findPullMerge({ github, owner, repo, branch, base, branchSha, baseTip, pull, nothingMerged })
+        if (pullMerge === null) {
+          throw new Error(
+            `${base} already had ${branch} and has moved on since: its tip ${baseTip} is not the commit that merged ` +
+              `${branch}, so a build from it would publish other changes under ${version}. There is nothing left ` +
+              `to merge for ${version}; finish it by hand at the commit that merged ${branch} into ${base}, or ` +
+              `release another version. ${nothingMerged}`
+          )
+        }
+
+        baseSha = pullMerge.sha
+        core.info(
+          `${base} has moved on since pull request #${pullMerge.number} was merged: ${version} builds at ${pullMerge.sha}, ` +
+            `the commit that merged ${branch} into ${base}.`
         )
       }
     }

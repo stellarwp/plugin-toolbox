@@ -79,14 +79,19 @@ The step that runs the action goes through five stages, in order, and stops at t
    base branch does not change yet.
 
    If the base already contains the release branch, nothing is merged into the base. The run is
-   a retry, and `base-sha` is one of these two commits:
+   a retry, and `base-sha` is one of these commits:
 
    - The commit that the tag points at, when the version is already published.
-   - The base's tip, when the version is not published. That tip has to be the commit that merged
-     the release branch: a merge commit whose second parent is the release branch's tip. Or it has
-     to be the release branch's own tip, which a fast-forward by hand leaves on the base. If the
-     base's tip is any other commit, the action fails. See
-     [Versions it refuses](#versions-it-refuses).
+   - The base's tip, when the version is not published and the tip is the commit that merged the
+     release branch. That commit is a merge commit whose second parent is the release branch's tip.
+   - The base's tip, when the version is not published and the tip is the release branch's own
+     tip. A fast-forward by hand leaves that tip on the base.
+   - The merge commit of the release's pull request, when the version is not published and the
+     base received other commits after the pull request was merged. The action checks that this
+     commit merged the release branch and that the base contains it. See
+     [Running it again](#running-it-again).
+
+   In any other case, the action fails. See [Versions it refuses](#versions-it-refuses).
 4. Merges `base-sha` into develop, with the commit message
    `Merge main back into develop (release/…)`. The action makes this merge on a second temporary
    branch.
@@ -271,7 +276,8 @@ moves develop. The action handles a failure at each write:
   conflict stops the run while the base and develop are as they were.
 - If the move of develop fails after the pull request is merged, the base has the release and
   develop does not. The message of the step says so. The next run finds the release on the base
-  and merges only into develop.
+  and merges only into develop, even when the base received another commit first. See
+  [Running it again](#running-it-again).
 
 The merge of a pull request does not check that the base is still at the tip that the action
 read. GitHub merges the pull request into the tip that the base has when the request arrives. If
@@ -315,7 +321,18 @@ change that first. Then run the step again. The next run handles these cases:
   base leaves this state. So does a run that merged the pull request and then failed to move
   develop.
 - After the action or a person merged the pull request, the base contains the release branch. A
-  next run without `pr` looks for no pull request, and merges nothing into the base.
+  next run without `pr` looks for no open pull request, and merges nothing into the base.
+- Another pull request can reach the base after the release's pull request is merged and before
+  the next run. The base's tip is then not the merge commit of the release's pull request. The
+  next run reads that merge commit from the pull request:
+  - With `pr`, from the pull request that `pr` names.
+  - Without `pr`, from the merged pull request among the closed pull requests from the release
+    branch into the base. That pull request has to come from a branch of this repository and be
+    at the release branch's tip.
+- The action uses the merge commit of the release's pull request when its second parent is the
+  release branch's tip and the base contains it. `base-sha` is then that merge commit, and the
+  action merges it into develop. If a check fails, or the token may not list the pull requests,
+  the action fails. See [Versions it refuses](#versions-it-refuses).
 
 A repository with "Automatically delete head branches" turned on deletes the release branch right
 after the merge of the pull request. The rest of that run is not affected, because the action and
@@ -383,7 +400,6 @@ the base. The branch to change depends on the merge that conflicted:
 - **The base into develop.** Merge the release branch into develop by hand, resolve the conflict
   and push develop. After that, the merge of the base into develop has no conflict. Then run the
   step again.
-
 - **The base into develop, after the pull request is merged.** This happens when the base
   received a commit between the trial merge and the merge of the pull request. The base then has
   the release, and the message of the step says so. Merge the base into develop by hand, resolve
@@ -472,11 +488,14 @@ enough. See [Versions it refuses](#versions-it-refuses) and
   zips the current trunk. release-publish tags the commit that it is given.
 
   So when the base already contains the release branch and the version is not published, the
-  base's tip has to be one of these two commits:
+  action builds one of these commits:
 
-  - The commit that merged the release branch. That is a merge commit whose second parent is the
-    release branch's tip.
-  - The release branch's own tip, when the base was fast-forwarded to it.
+  - The base's tip, when it is the commit that merged the release branch. That is a merge commit
+    whose second parent is the release branch's tip.
+  - The base's tip, when it is the release branch's own tip. The base was then fast-forwarded to
+    the release branch.
+  - The merge commit of the release's merged pull request, when its second parent is the release
+    branch's tip and the base contains it.
 
   The action refuses any other tip, even a commit that only bumps the version. To finish the
   release by hand, build and publish outside this workflow, from the commit that merged the
@@ -532,7 +551,7 @@ Without `head`, the action merges the tip that it reads when the step runs.
 |---|---|
 | `version` | The version, as the action validated it. |
 | `branch` | The release branch that was merged. |
-| `base-sha` | The commit on the base branch that contains the release branch. When the action merges, this is the merge commit. On a retry that finds the merge done, this is the commit that the tag points at if the version is published, and the base's tip otherwise. Check out this commit and build from it, and pass it to release-publish as `target`. |
+| `base-sha` | The commit on the base branch that contains the release branch. When the action merges, this is the merge commit. On a retry that finds the merge done, this is the commit that the tag points at if the version is published. Otherwise, it is the base's tip, or the merge commit of the release's pull request when the base received other commits after that merge. Stage 3 of [What it does](#what-it-does) lists the cases. Check out this commit and build from it, and pass it to release-publish as `target`. |
 | `conflict` | The branch that could not receive a merge because of a conflict, or empty. A conflict on either branch leaves both as they were. The one exception is a conflict on develop after the pull request is merged, which leaves the release on the base. A conflict fails the step, so read this output with `continue-on-error`, or in a later step with `if: failure()`. |
 | `already-published` | `yes` when the GitHub release of the version already existed at the start of the step, that is, on a retry of a published release. `no` otherwise. See [Reading `already-published`](#reading-already-published). |
 

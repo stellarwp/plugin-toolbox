@@ -11,8 +11,10 @@
 # When the release branch has an open pull request into the base, the action merges that pull
 # request, so GitHub applies the rules of the base to it. Both merges are still tried on temporary
 # branches first, so a conflict still leaves both branches as they were. Then the action merges the
-# pull request, and merges its merge commit into develop. These are two writes: if the second one
-# fails, the base has the release and the next run merges only into develop.
+# pull request, and merges its merge commit into develop. These are two writes. If the second one
+# fails, the base has the release, and the next run merges only into develop. When another commit
+# reached the base before that run, the next run merges the pull request's merge commit into
+# develop and builds from it.
 #
 # The checks and the merges live in release-merge.js, run by actions/github-script, so there is no
 # dependency to install and nothing to build. Everything goes through the GitHub API: the branch,
@@ -53,10 +55,11 @@ inputs:
       paths.versions is read, and a different version in any of them is refused. A pre-release such as
       4.17.0-beta.1 and an empty value are refused before anything is merged, and so is a version
       whose tag already exists, unless that tag's release was published from this branch, which makes
-      the run a retry. On a retry nothing is merged, and the commit the caller then builds and
-      publishes is the one the tag points at, or, before the tag exists, the base's tip, which has to
-      be the commit that merged the branch or the branch's own tip. The release itself is published
-      by release-publish, after this action.
+      the run a retry. On a retry nothing is merged into the base. The commit the caller then builds
+      and publishes is the one the tag points at. Before the tag exists, it is the commit that merged
+      the branch, or the branch's own tip after a fast-forward. That commit is the base's tip, or the
+      merge commit of the release's pull request when the base received other commits after that
+      merge. The release itself is published by release-publish, after this action.
     required: true
   base-branch:
     description: 'The branch the release is merged into: `main`, or `master` where that is the name.'
@@ -91,9 +94,11 @@ outputs:
     value: ${{ steps.merge.outputs.branch }}
   base-sha:
     description: >-
-      The commit that holds the release: the merge commit, or on a retry that found the merge already
-      done, the commit the tag points at, or the base's tip before the tag exists. The commit to check
-      out and build from; pass it to release-publish as `target`.
+      The commit that holds the release, to check out and build from. Pass it to release-publish as
+      `target`. When the action merges, it is the merge commit. On a retry that found the merge
+      already done, it is the commit the tag points at. Before the tag exists, it is the base's tip,
+      or the merge commit of the release's pull request when the base received other commits after
+      that merge.
     value: ${{ steps.merge.outputs.base-sha }}
   conflict:
     description: >-
