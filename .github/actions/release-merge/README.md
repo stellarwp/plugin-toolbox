@@ -226,10 +226,12 @@ that the action read.
   contains the head commit of the pull request. Then the action follows the retry rules of
   stage 3 of [What it does](#what-it-does). The retry works after the repository deleted the
   release branch. If someone merged the pull request with a squash or a rebase, the base does not
-  contain that commit, and the action refuses the retry. When the merge commit that the pull
-  request records merged the release branch, the base has to contain that commit, and `base-sha`
-  is that commit. A base that does not contain it was reset or rewritten after the merge, and the
-  action refuses the retry, also when the base's tip merged the release branch again.
+  contain that commit, and the action refuses the retry. For a version that is not published
+  yet, when the merge commit that the pull request records merged the release branch, the base has
+  to contain that commit, and `base-sha` is that commit. A base that does not contain it was reset
+  or rewritten after the merge, and the action refuses the retry, also when the base's tip merged
+  the release branch again. For a published version, `base-sha` is the commit that the tag points
+  at, as for any retry.
 - If the pull request was closed without a merge, the action refuses the pull request.
 
 ## Both merges or neither
@@ -497,9 +499,11 @@ enough. See [Versions it refuses](#versions-it-refuses) and
   - on a retry of a version that is not published, the commit that stage 3 names, unless it is
     the release branch's own tip.
 
-  If a file holds another version, the action refuses and names the file. After the merge of the
-  pull request, the message says that the base has the release. Merge the base into the release
-  branch and prepare the version again, or release another version.
+  If a file holds another version, the action refuses and names the file. Before any branch
+  changes, merge the base into the release branch, prepare the version again, and start the
+  deploy again, or release another version. After the merge of the pull request, the message says
+  that the base has the release. That merge commit stays what a retry builds, so a retry refuses
+  it again: finish the release by hand, or release another version.
 - **An empty version.** A release tool can dispatch the workflow for a release that has no version
   set. The tool then sends an empty version. If the workflow declares its own `version` input as
   required, GitHub refuses the dispatch. If that input is optional, the action fails the run
