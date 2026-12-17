@@ -387,6 +387,11 @@ function repositoryWith({
     { method: 'GET', path: API.repository, body: { node_id: REPOSITORY_ID } },
     { method: 'POST', path: API.graphql, ...move },
     ...extra,
+    // The version files of the commits that the release is built from: the merge of the release
+    // branch into main, and the merge of the pull request. They come last, so a test's own rule for
+    // one of them wins.
+    ...files({}, MERGED.main),
+    ...files({}, PULL_MERGED),
   ]
 }
 
@@ -619,6 +624,11 @@ describe('release-merge', () => {
         // develop until both merges exist.
         `POST ${API.refs}`,
         `POST ${API.merges}`,
+        // The merge commit is what the release is built from, and a merge can take a version line
+        // from main: its version files are checked too.
+        `GET ${API.file('.puprc', MERGED.main)}`,
+        `GET ${API.file('plugin.php', MERGED.main)}`,
+        `GET ${API.file('readme.txt', MERGED.main)}`,
         `POST ${API.refs}`,
         `POST ${API.merges}`,
         `GET ${API.repository}`,
@@ -706,6 +716,10 @@ describe('release-merge', () => {
           `GET ${API.file('readme.txt', tip)}`,
           `GET ${API.compare(TAG_COMMIT, tip)}`,
           `GET ${API.compare(TIP.main, tip)}`,
+          // The merge commit made from that tip.
+          `GET ${API.file('.puprc', MERGED.main)}`,
+          `GET ${API.file('plugin.php', MERGED.main)}`,
+          `GET ${API.file('readme.txt', MERGED.main)}`,
         ],
         'every read names the tip, never the branch'
       )
@@ -832,11 +846,14 @@ describe('release-merge', () => {
       await runMerge({ github, core, env: mergeEnv() })
 
       // The action finds that main holds the branch, checks that the tip it read is the commit that
-      // merged the branch, then asks about develop. It does not read main again, and it reads no
-      // version file at the base.
-      assert.deepStrictEqual(requested(requests).slice(-3), [
+      // merged the branch and holds the version, then asks about develop. It does not read main
+      // again.
+      assert.deepStrictEqual(requested(requests).slice(-6), [
         `GET ${API.compare(MERGED.main)}`,
         `GET ${API.commit(MERGED.main)}`,
+        `GET ${API.file('.puprc', MERGED.main)}`,
+        `GET ${API.file('plugin.php', MERGED.main)}`,
+        `GET ${API.file('readme.txt', MERGED.main)}`,
         `GET ${API.compare(TIP.develop, MERGED.main)}`,
       ])
       assert.deepStrictEqual(written(requests), [])
@@ -1406,9 +1423,64 @@ describe('release-merge', () => {
 
       await runMerge({ github, core, env: mergeEnv() })
 
+      // The release branch's tip first, then the merge commit made from it. main is never read by
+      // name.
       const reads = requests.filter((request) => request.path.startsWith(`${REPO}/contents/`))
-      assert.strictEqual(reads.length, 3)
-      assert.ok(reads.every((request) => request.path.endsWith(`?ref=${TIP['release/M26.test']}`)), requested(reads).join('\n'))
+      assert.deepStrictEqual(
+        reads.map((request) => request.path.slice(request.path.indexOf('?ref=') + 5)),
+        [...Array(3).fill(TIP['release/M26.test']), ...Array(3).fill(MERGED.main)]
+      )
+    })
+
+    it('refuses a merge that takes another version from the base, before moving a branch', async (t) => {
+      // The release branch holds 4.17.0, but main changed plugin.php to 4.18.0 since the branch
+      // was prepared, and the release did not touch that line: the merge takes main's value.
+      const { github, requests } = await octokitFor(
+        repositoryWith({ extra: files({ 'plugin.php': 'Version: 4.18.0\n' }, MERGED.main) })
+      )
+      const { core, outputs } = await coreWithOutputs(t)
+
+      await assert.rejects(runMerge({ github, core, env: mergeEnv() }), (error) => {
+        assert.strictEqual(
+          error.message,
+          'The merge of release/M26.test into main holds 4.18.0 in plugin.php, not 4.17.0: main changed the version after ' +
+            'release/M26.test was prepared, and the merge takes its value. Merge main into release/M26.test, prepare the ' +
+            'version 4.17.0 again, then start the deploy again. Nothing was merged: main and develop are as they were.'
+        )
+
+        return true
+      })
+      assert.deepStrictEqual(movesAsked(requests), [])
+      assert.deepStrictEqual(outputs(), {})
+    })
+
+    it('refuses an unpublished retry whose commit to build holds another version', async (t) => {
+      // main's tip is the first run's merge commit, but that merge took main's version: the retry
+      // would build 4.18.0 under 4.17.0.
+      const { github, requests } = await octokitFor(
+        repositoryWith({
+          extra: [
+            holds(MERGED.main),
+            commit(MERGED.main, [TIP.main, TIP['release/M26.test']]),
+            holds(TIP.develop, MERGED.main),
+            ...files({ 'plugin.php': 'Version: 4.18.0\n' }, MERGED.main),
+          ],
+        }).map((rule) => (rule.path === API.branch('main') ? { ...rule, body: { name: 'main', commit: { sha: MERGED.main } } } : rule))
+      )
+      const { core, outputs } = await coreWithOutputs(t)
+
+      await assert.rejects(runMerge({ github, core, env: mergeEnv() }), (error) => {
+        assert.strictEqual(
+          error.message,
+          'ddddddd, the commit that merged release/M26.test into main, holds 4.18.0 in plugin.php, not 4.17.0: a build from it ' +
+            'would publish 4.18.0 under 4.17.0. Finish the release by hand, or release another version. ' +
+            'Nothing was merged: main and develop are as they were.'
+        )
+
+        return true
+      })
+      assert.deepStrictEqual(written(requests), [])
+      assert.deepStrictEqual(outputs(), {})
     })
 
     it('refuses a branch whose version file does not match the .puprc regex', async (t) => {
@@ -2003,6 +2075,37 @@ describe('release-merge', () => {
         })
       })
 
+      it('refuses a trial merge that takes another version from the base, before merging the pull request', async (t) => {
+        const { github, requests } = await octokitFor(withPull({ extra: files({ 'plugin.php': 'Version: 4.18.0\n' }, MERGED.main) }))
+        const { core } = await coreWithOutputs(t)
+
+        await assert.rejects(runMerge({ github, core, env: mergeEnv() }), /^Error: The merge of release\/M26\.test into main holds 4\.18\.0 in plugin\.php, not 4\.17\.0: .* Nothing was merged: main and develop are as they were\.$/)
+        assert.ok(!written(requests).includes(`PUT ${API.pullMerge(PULL_NUMBER)}`), written(requests).join('\n'))
+        assert.deepStrictEqual(movesAsked(requests), [])
+      })
+
+      it('stops before develop when the merge of the pull request holds another version', async (t) => {
+        // The base received a commit that changed the version between the trial merge and the
+        // merge of the pull request. GitHub merged on top of it.
+        const { github, requests } = await octokitFor(withPull({ extra: files({ 'plugin.php': 'Version: 4.18.0\n' }, PULL_MERGED) }))
+        const { core, outputs } = await coreWithOutputs(t)
+
+        await assert.rejects(runMerge({ github, core, env: mergeEnv() }), (error) => {
+          assert.strictEqual(
+            error.message,
+            'The merge of pull request #42 (2222222) holds 4.18.0 in plugin.php, not 4.17.0: main received a commit that changed ' +
+              'the version after the merges were tried. main has the release, because pull request #42 was merged, and develop ' +
+              'was not changed. The release cannot go on from that commit: finish it by hand, or release another version.'
+          )
+
+          return true
+        })
+        assert.deepStrictEqual(movesAsked(requests), [])
+        // The two trial branches only: no temporary branch for develop after the merge.
+        assert.strictEqual(written(requests).filter((line) => line === `POST ${API.refs}`).length, 2)
+        assert.deepStrictEqual(outputs(), {})
+      })
+
       describe('after the pull request was merged', () => {
         /** What every failure message says from then on, in place of "Nothing was merged". */
         const BASE_HAS_IT = 'main has the release, because pull request #42 was merged, and develop does not have it yet.'
@@ -2427,10 +2530,17 @@ describe('release-merge', () => {
           `GET ${API.compare(TIP.main)}`,
           `POST ${API.refs}`,
           `POST ${API.merges}`,
+          // The trial merge holds the version.
+          `GET ${API.file('.puprc', MERGED.main)}`,
+          `GET ${API.file('plugin.php', MERGED.main)}`,
+          `GET ${API.file('readme.txt', MERGED.main)}`,
           `PUT ${API.pullMerge(PULL_NUMBER)}`,
-          // The merge is checked: the pull request's base, then its merge commit.
+          // The merge is checked: the pull request's base, then its merge commit and its version.
           `GET ${API.pull(PULL_NUMBER)}`,
           `GET ${API.commit(PULL_MERGED)}`,
+          `GET ${API.file('.puprc', PULL_MERGED)}`,
+          `GET ${API.file('plugin.php', PULL_MERGED)}`,
+          `GET ${API.file('readme.txt', PULL_MERGED)}`,
           `DELETE ${API.ref(TEMP.main)}`,
         ])
         assert.deepStrictEqual(

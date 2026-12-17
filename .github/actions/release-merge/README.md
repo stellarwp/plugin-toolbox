@@ -76,7 +76,8 @@ The step that runs the action goes through five stages, in order, and stops at t
 3. Merges the release branch into the base branch, with the commit message
    `Merge release/… into main` (or `into master`). The merge goes through GitHub's merge endpoint,
    `POST /repos/{owner}/{repo}/merges`. The action makes the merge on a temporary branch, so the
-   base branch does not change yet.
+   base branch does not change yet. Then it checks the version files in the merge commit too. See
+   [Versions it refuses](#versions-it-refuses).
 
    If the base already contains the release branch, nothing is merged into the base. The run is
    a retry, and `base-sha` is one of these commits:
@@ -91,7 +92,9 @@ The step that runs the action goes through five stages, in order, and stops at t
      commit merged the release branch and that the base contains it. See
      [Running it again](#running-it-again).
 
-   In any other case, the action fails. See [Versions it refuses](#versions-it-refuses).
+   In any other case, the action fails. The action checks the version files in that commit too,
+   unless the version is published or the commit is the release branch's tip. See
+   [Versions it refuses](#versions-it-refuses).
 4. Merges `base-sha` into develop, with the commit message
    `Merge main back into develop (release/…)`. The action makes this merge on a second temporary
    branch.
@@ -471,6 +474,18 @@ enough. See [Versions it refuses](#versions-it-refuses) and
   be the version that release-prep wrote to the branch. The action also refuses a branch without
   a `.puprc`, and a file where the regex finds nothing. In both cases the action cannot read the
   version of the branch.
+- **A merge that holds another version.** A merge takes a version line from the base when the
+  base changed that line after the release branch was prepared, and the release branch did not.
+  So the action reads the version files again in the commit that the caller builds:
+
+  - the merge of the release branch into the base, before any branch moves;
+  - the merge commit of the pull request, before develop changes;
+  - on a retry of a version that is not published, the commit that stage 3 names, unless it is
+    the release branch's own tip.
+
+  If a file holds another version, the action refuses and names the file. After the merge of the
+  pull request, the message says that the base has the release. Merge the base into the release
+  branch and prepare the version again, or release another version.
 - **An empty version.** A release tool can dispatch the workflow for a release that has no version
   set. The tool then sends an empty version. If the workflow declares its own `version` input as
   required, GitHub refuses the dispatch. If that input is optional, the action fails the run

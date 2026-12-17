@@ -242,20 +242,22 @@ async function readBranchTip({ github, owner, repo, branch }) {
  * Reads a file from a branch of the repository.
  *
  * @param {object} options
- * @param {object} options.github The Octokit github-script supplies.
- * @param {string} options.owner  The repository owner.
- * @param {string} options.repo   The repository name.
- * @param {string} options.branch The branch, known to exist, for the message.
- * @param {string} options.ref    The commit to read at: the branch's tip as it was read, so every
- *                                read sees the same commit whatever is pushed to the branch meanwhile.
- * @param {string} options.file   The path in the repository.
+ * @param {object} options.github  The Octokit github-script supplies.
+ * @param {string} options.owner   The repository owner.
+ * @param {string} options.repo    The repository name.
+ * @param {string} options.where   Where the file is read, for the message, e.g. `on release/M26.test`.
+ * @param {string} options.ref     The commit to read at: the branch's tip as it was read, so every
+ *                                 read sees the same commit whatever is pushed to the branch
+ *                                 meanwhile, or a merge commit.
+ * @param {string} options.file    The path in the repository.
+ * @param {string} options.closing The sentence that closes the error message.
  *
  * @throws {Error} When the read fails for any reason but 404.
  *
  * @returns {Promise<string|null>} The contents, or null when the branch has no such file (or the
  *          path is a directory).
  */
-async function fileAt({ github, owner, repo, branch, ref, file }) {
+async function fileAt({ github, owner, repo, where, ref, file, closing }) {
   let data
   try {
     data = (await github.rest.repos.getContent({ owner, repo, path: file, ref })).data
@@ -264,7 +266,7 @@ async function fileAt({ github, owner, repo, branch, ref, file }) {
       return null
     }
 
-    throw new Error(`Reading ${file} on ${branch} failed (HTTP ${error.status}): ${error.message}. Nothing was merged.`)
+    throw new Error(`Reading ${file} ${where} failed (HTTP ${error.status}): ${error.message}. ${closing}`)
   }
 
   if (Array.isArray(data) || data.type !== 'file') {
@@ -275,9 +277,62 @@ async function fileAt({ github, owner, repo, branch, ref, file }) {
 }
 
 /**
+ * Checks that a commit holds the version to release in every file its .puprc lists under
+ * paths.versions. The tag and the title of the release come from `version`, so a commit that holds
+ * another one would publish the code under the wrong version.
+ *
+ * The step checks the release branch first, then the commit it builds: a merge can take a version
+ * line from the base, when the base changed it after the branch was prepared.
+ *
+ * @param {object} options
+ * @param {object} options.github  The Octokit github-script supplies.
+ * @param {string} options.owner   The repository owner.
+ * @param {string} options.repo    The repository name.
+ * @param {string} options.ref     The commit to read the files at, a hash.
+ * @param {string} options.version The version to release, validated.
+ * @param {string} options.subject What the commit is, to open the message of a version that
+ *                                 differs, e.g. `release/M26.test`.
+ * @param {string} options.where   Where a file is read, for the other messages, e.g.
+ *                                 `on release/M26.test`.
+ * @param {string} options.advice  What to do about a version that differs.
+ * @param {string} options.closing The sentence that closes every message.
+ *
+ * @throws {Error} When the commit has no usable .puprc, a version file holds no version, or any of
+ *                 them holds a different version.
+ *
+ * @returns {Promise<void>} Resolves when every version file holds `version`.
+ */
+async function assertCommitHoldsVersion({ github, owner, repo, ref, version, subject, where, advice, closing }) {
+  const read = (file) => fileAt({ github, owner, repo, where, ref, file, closing })
+  const files = readVersionFiles(await read('.puprc'), closing)
+
+  for (const { file, regex } of files) {
+    const content = await read(file)
+    if (content === null) {
+      throw new Error(`${file}, which .puprc lists under paths.versions, is not ${where}. ${closing}`)
+    }
+
+    let found
+    try {
+      found = versionIn(content, regex)
+    } catch (error) {
+      throw new Error(
+        `The regex .puprc gives for ${file} (${regex}) is not one JavaScript accepts: ${error.message}. ${closing}`
+      )
+    }
+    if (found === null) {
+      throw new Error(`${file} ${where} holds no version where .puprc expects one (${regex}). ${closing}`)
+    }
+    if (found !== version) {
+      throw new Error(`${subject} holds ${found} in ${file}, not ${version}${advice(found)} ${closing}`)
+    }
+  }
+}
+
+/**
  * Checks that the version to release is the one the release branch holds, in every file .puprc lists
- * under paths.versions. The tag and the title of the release come from `version`, so a value other
- * than what release-prep wrote into the branch would publish the code under the wrong version.
+ * under paths.versions: a value other than what release-prep wrote into the branch would publish
+ * the code under the wrong version.
  *
  * @param {object} options
  * @param {object} options.github  The Octokit github-script supplies.
@@ -292,37 +347,18 @@ async function fileAt({ github, owner, repo, branch, ref, file }) {
  *
  * @returns {Promise<void>} Resolves when every version file holds `version`.
  */
-async function assertBranchHoldsVersion({ github, owner, repo, branch, ref, version }) {
-  const read = (file) => fileAt({ github, owner, repo, branch, ref, file })
-  const files = readVersionFiles(await read('.puprc'), 'Nothing was merged.')
-
-  for (const { file, regex } of files) {
-    const content = await read(file)
-    if (content === null) {
-      throw new Error(`${file}, which .puprc lists under paths.versions, is not on ${branch}. Nothing was merged.`)
-    }
-
-    let found
-    try {
-      found = versionIn(content, regex)
-    } catch (error) {
-      throw new Error(
-        `The regex .puprc gives for ${file} (${regex}) is not one JavaScript accepts: ${error.message}. ` +
-          'Nothing was merged.'
-      )
-    }
-    if (found === null) {
-      throw new Error(
-        `${file} on ${branch} holds no version where .puprc expects one (${regex}). Nothing was merged.`
-      )
-    }
-    if (found !== version) {
-      throw new Error(
-        `${branch} holds ${found} in ${file}, not ${version}. The version to release has to be the one ` +
-          'the branch was prepared with; check the version, or prepare the branch again. Nothing was merged.'
-      )
-    }
-  }
+function assertBranchHoldsVersion({ github, owner, repo, branch, ref, version }) {
+  return assertCommitHoldsVersion({
+    github,
+    owner,
+    repo,
+    ref,
+    version,
+    subject: branch,
+    where: `on ${branch}`,
+    advice: () => '. The version to release has to be the one the branch was prepared with; check the version, or prepare the branch again.',
+    closing: 'Nothing was merged.',
+  })
 }
 
 /**
@@ -1540,6 +1576,24 @@ async function runMerge({ github, core, env }) {
       holds: baseHolds,
     })
     mergedBase = baseMerge.merged
+    // The merge takes a version line from the base when the base changed it after the branch was
+    // prepared and the branch did not. That commit is what the release is built from without a pull
+    // request, and what GitHub's merge of a pull request starts from.
+    if (mergedBase) {
+      await assertCommitHoldsVersion({
+        github,
+        owner,
+        repo,
+        ref: baseMerge.sha,
+        version,
+        subject: `The merge of ${branch} into ${base}`,
+        where: `in the merge of ${branch} into ${base}`,
+        advice: () =>
+          `: ${base} changed the version after ${branch} was prepared, and the merge takes its value. Merge ${base} into ` +
+          `${branch}, prepare the version ${version} again, then start the deploy again.`,
+        closing: nothingMerged,
+      })
+    }
 
     // base-sha is the commit the release is published at and built from. A merge that was made is
     // that merge commit, which holds the version the branch was just checked for. A retry that found
@@ -1611,6 +1665,23 @@ async function runMerge({ github, core, env }) {
             `the commit that merged ${branch} into ${base}.`
         )
       }
+
+      // The commit that the retry builds took its version lines from the merge. The release
+      // branch's own tip, after a fast-forward, was checked above.
+      if (!tagged && baseSha !== branchSha) {
+        await assertCommitHoldsVersion({
+          github,
+          owner,
+          repo,
+          ref: baseSha,
+          version,
+          subject: `${shortSha(baseSha)}, the commit that merged ${branch} into ${base},`,
+          where: `at ${shortSha(baseSha)}`,
+          advice: (found) =>
+            `: a build from it would publish ${found} under ${version}. Finish the release by hand, or release another version.`,
+          closing: nothingMerged,
+        })
+      }
     }
 
     if (develop === null) {
@@ -1661,6 +1732,22 @@ async function runMerge({ github, core, env }) {
       // merge commit is what the release is built from.
       baseSha = await mergePull({ github, core, owner, repo, pull: openPull, sha: branchSha, base, nothingMerged })
       await confirmPullMerge({ github, owner, repo, pull: openPull, sha: baseSha, branch, branchSha, base, baseTip, develop })
+      // GitHub merged on the base's tip at that moment, which may hold another version than the
+      // trial merge did.
+      const merged = `${base} has the release, because pull request #${openPull.number} was merged`
+      await assertCommitHoldsVersion({
+        github,
+        owner,
+        repo,
+        ref: baseSha,
+        version,
+        subject: `The merge of pull request #${openPull.number} (${shortSha(baseSha)})`,
+        where: `in the merge of pull request #${openPull.number}`,
+        advice: () => `: ${base} received a commit that changed the version after the merges were tried.`,
+        closing:
+          `${develop === null ? `${merged}.` : `${merged}, and ${develop} was not changed.`} The release cannot go on from that ` +
+          'commit: finish it by hand, or release another version.',
+      })
       core.info(`${base} received ${branch} through pull request #${openPull.number} (${openPull.html_url}).`)
 
       // Develop receives the pull request's merge commit, not the trial one, which is on no branch.
