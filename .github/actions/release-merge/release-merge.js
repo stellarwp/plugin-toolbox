@@ -294,7 +294,8 @@ async function fileAt({ github, owner, repo, where, ref, file, closing }) {
  *                                 differs, e.g. `release/M26.test`.
  * @param {string} options.where   Where a file is read, for the other messages, e.g.
  *                                 `on release/M26.test`.
- * @param {string} options.advice  What to do about a version that differs.
+ * @param {Function} options.advice Given the version found, the rest of the sentence that says
+ *                                 what differs, and what to do about it.
  * @param {string} options.closing The sentence that closes every message.
  *
  * @throws {Error} When the commit has no usable .puprc, a version file holds no version, or any of
@@ -356,7 +357,9 @@ function assertBranchHoldsVersion({ github, owner, repo, branch, ref, version })
     version,
     subject: branch,
     where: `on ${branch}`,
-    advice: () => '. The version to release has to be the one the branch was prepared with; check the version, or prepare the branch again.',
+    advice: () =>
+      '. The version to release has to be the one the branch was prepared with; check the version, or prepare the ' +
+      'branch again.',
     closing: 'Nothing was merged.',
   })
 }
@@ -512,7 +515,14 @@ async function readPull({ github, owner, repo, number, branch, base }) {
  */
 async function findOpenPull({ github, core, owner, repo, branch, base, nothingMerged }) {
   try {
-    const pages = github.paginate.iterator(github.rest.pulls.list, { owner, repo, state: 'open', head: `${owner}:${branch}`, base, per_page: 100 })
+    const pages = github.paginate.iterator(github.rest.pulls.list, {
+      owner,
+      repo,
+      state: 'open',
+      head: `${owner}:${branch}`,
+      base,
+      per_page: 100,
+    })
     for await (const { data } of pages) {
       const found = data.find((candidate) => candidate.head.repo?.full_name === `${owner}/${repo}`)
       if (found !== undefined) {
@@ -1629,7 +1639,9 @@ async function runMerge({ github, core, env }) {
         core.info(`${version} builds at ${tagSha}, the commit it was published from.`)
       } else if (recorded !== null) {
         const label = `the merge commit of pull request #${pull.number}`
-        if (recorded !== baseTip && !(await commitContainsBranch({ github, owner, repo, branch: label, ref: recorded, sha: baseTip }))) {
+        const contained =
+          recorded === baseTip || (await commitContainsBranch({ github, owner, repo, branch: label, ref: recorded, sha: baseTip }))
+        if (!contained) {
           throw new Error(
             `Pull request #${pull.number} merged ${branch} as ${shortSha(recorded)}, and ${base}, at ${shortSha(baseTip)}, does not ` +
               `contain that commit: ${base} was reset or rewritten since. This step only goes on from the pull request's merge ` +
