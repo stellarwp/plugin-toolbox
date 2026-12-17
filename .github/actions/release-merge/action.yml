@@ -9,19 +9,19 @@
 # A conflict in either merge leaves both branches as they were.
 #
 # When the release branch has an open pull request into the base, the action merges that pull
-# request, so GitHub applies the rules of the base to it. Both merges are still tried on temporary
-# branches first, so a conflict in that trial leaves both branches as they were. Then the action
-# merges the pull request, and merges its merge commit into develop. These are two writes. If the
-# second one fails, a conflict included, the base has the release, and the next run merges only
-# into develop. When another commit reached the base before that run, the next run merges the pull
-# request's merge commit into develop and builds from it.
+# request, so GitHub applies the rules of the base to the pull request. Both merges are still tried
+# on temporary branches first, so a conflict in that trial leaves both branches as they were. Then
+# the action merges the pull request, and merges its merge commit into develop. These are two
+# writes. If the second write fails, the base has the release, and the next run merges only into
+# develop. A conflict on develop is one such failure. When another commit reached the base before
+# that run, the next run merges the pull request's merge commit into develop and builds from it.
 #
 # The checks and the merges live in release-merge.js, run by actions/github-script, so there is no
 # dependency to install and nothing to build. Everything goes through the GitHub API: the branch,
 # tag and release reads, the version-file reads and the merges themselves. No checkout is needed;
 # the caller checks out `base-sha` afterwards to build from it.
 name: Release merge
-description: Merges the release branch into the base, through its pull request when it has one, and the base back into develop
+description: Merges the release branch into the base and the base back into develop, and merges the release's pull request when there is one
 
 inputs:
   branch:
@@ -33,18 +33,18 @@ inputs:
       The commit the release branch has to be at, as a full hash; empty checks nothing. A deploy that
       waits for an approval merges the branch's tip when the approval comes. Pass the commit the run
       was started on (`github.sha`), and a branch that moved in between is refused instead of merged.
-      Leave it empty in a run that is started on the base branch and passes `pr`: `github.sha` is
-      then a commit of the base.
+      Leave it empty in a run that is started on the base branch and passes `pr`, because
+      `github.sha` is then a commit of the base.
     required: false
     default: ''
   pr:
     description: >-
-      The number of the release's pull request, from `branch` into `base-branch`; empty makes the
-      action look for the open pull request of `branch`. Pass it in a run that is not started on the
-      release branch. The action then reads the release at the pull request's commit and never reads
-      `branch` by name, so a retry works after the pull request is merged and the repository has
-      deleted the branch. `branch` is still required, and the pull request has to be the one of
-      that branch.
+      The number of the release's pull request, from `branch` into `base-branch`. When it is empty,
+      the action looks for the open pull request of `branch`. Pass it in a run that is not started
+      on the release branch. The action then reads the release at the pull request's commit and
+      never reads `branch` by name, so a retry works after the pull request is merged and the
+      repository has deleted the branch. `branch` is still required, and the pull request has to be
+      the one of that branch.
     required: false
     default: ''
   version:
@@ -78,8 +78,8 @@ inputs:
       reads. It needs `contents: write` and `pull-requests: read` on the repository, so the job
       needs those permissions too. Without `pull-requests: read`, a private repository does not
       let the action find the release's pull request, and the action merges as it does for a
-      release with no pull request. The repository's
-      rules also have to let it create and delete the temporary branches under `release-merge/`.
+      release with no pull request. The repository's rules also have to let it create and delete
+      the temporary branches under `release-merge/`.
       GitHub makes the merge commits under its identity and signs them. It only ever reaches
       github-script's client, never git or the log.
     required: false

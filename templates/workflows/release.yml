@@ -57,7 +57,7 @@ jobs:
     environment: live
     permissions:
       contents: write # release-merge writes the merges, release-publish creates the tag and the release
-      pull-requests: read # release-merge finds the release's pull request and merges it when there is one
+      pull-requests: read # release-merge finds the release's pull request, to merge the release through it
     steps:
       # The environment's branch policy protects the branch the run was started on, not the input.
       # The two have to be the same branch, so the policy covers what is actually merged and
@@ -72,8 +72,8 @@ jobs:
             exit 1
           fi
 
-      # The merges go through the GitHub API: no checkout is needed before this step. The step tries
-      # both merges first, and a conflict there leaves the base and develop as they were. When the
+      # The merges go through the GitHub API, so no checkout is needed before this step. The step
+      # tries both merges first. If either conflicts, the base and develop stay as they were. When the
       # release branch has an open pull request into the base, the step merges that pull request,
       # so a base that only accepts pull requests receives the release too. A conflict on develop
       # after that merge leaves the release on the base, and the step's message says so.
