@@ -657,14 +657,20 @@ async function findPullMerge({ github, owner, repo, branch, base, branchSha, bas
  * @returns {Promise<boolean>} True when a rule of type `pull_request` applies to the branch.
  */
 async function branchRequiresPull({ github, owner, repo, branch, whenUnreadable = () => false }) {
-  let rules
+  // The rules of the repository and of the organization both apply, so the list can run past one
+  // page. It is read until a pull request rule turns up.
   try {
-    rules = (await github.rest.repos.getBranchRules({ owner, repo, branch, per_page: 100 })).data
+    const pages = github.paginate.iterator(github.rest.repos.getBranchRules, { owner, repo, branch, per_page: 100 })
+    for await (const { data } of pages) {
+      if (data.some((rule) => rule.type === 'pull_request')) {
+        return true
+      }
+    }
   } catch (error) {
     return whenUnreadable(error)
   }
 
-  return rules.some((rule) => rule.type === 'pull_request')
+  return false
 }
 
 /**

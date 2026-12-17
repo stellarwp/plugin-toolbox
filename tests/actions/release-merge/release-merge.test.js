@@ -1857,6 +1857,37 @@ describe('release-merge', () => {
         assert.deepStrictEqual(written(requests), [])
       })
 
+      it('finds the rule of develop that requires a pull request on a later page of its rules', async (t) => {
+        const developRules = {
+          body: [{ type: 'deletion' }],
+          headers: { link: `<https://api.github.com${API.rules('develop')}&page=2>; rel="next"` },
+        }
+        const { github, requests } = await octokitFor(
+          withPull({ developRules, extra: [{ method: 'GET', path: `${API.rules('develop')}&page=2`, body: [PULL_REQUEST_RULE] }] })
+        )
+        const { core } = await coreWithOutputs(t)
+
+        await assert.rejects(runMerge({ github, core, env: mergeEnv() }), /^Error: develop only takes changes through a pull request/)
+        assert.deepStrictEqual(written(requests), [])
+      })
+
+      it('stops before any write when a later page of the rules of develop cannot be read', async (t) => {
+        const developRules = {
+          body: [{ type: 'deletion' }],
+          headers: { link: `<https://api.github.com${API.rules('develop')}&page=2>; rel="next"` },
+        }
+        const { github, requests } = await octokitFor(
+          withPull({
+            developRules,
+            extra: [{ method: 'GET', path: `${API.rules('develop')}&page=2`, status: 500, body: { message: 'Server Error' } }],
+          })
+        )
+        const { core } = await coreWithOutputs(t)
+
+        await assert.rejects(runMerge({ github, core, env: mergeEnv() }), /^Error: Reading the rules of develop failed \(HTTP 500\): Server Error\./)
+        assert.deepStrictEqual(written(requests), [])
+      })
+
       it('stops before any write when the rules of develop cannot be read', async (t) => {
         // Without the rules, the step cannot tell whether develop would refuse its merge after the
         // pull request is merged, which cannot be taken back.
@@ -2427,6 +2458,17 @@ describe('release-merge', () => {
         // No temporary branch was created.
         assert.deepStrictEqual(written(requests), [])
         assert.deepStrictEqual(outputs(), {})
+      })
+
+      it('finds the rule of the base that requires a pull request on a later page of its rules', async (t) => {
+        const rules = { body: [{ type: 'deletion' }], headers: { link: `<https://api.github.com${API.rules()}&page=2>; rel="next"` } }
+        const { github, requests } = await octokitFor(
+          repositoryWith({ rules, extra: [{ method: 'GET', path: `${API.rules()}&page=2`, body: [PULL_REQUEST_RULE] }] })
+        )
+        const { core } = await coreWithOutputs(t)
+
+        await assert.rejects(runMerge({ github, core, env: mergeEnv() }), /^Error: main only takes changes through a pull request/)
+        assert.deepStrictEqual(written(requests), [])
       })
 
       it('merges as before when the rules of the base cannot be read', async (t) => {
