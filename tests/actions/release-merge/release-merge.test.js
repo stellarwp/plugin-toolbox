@@ -1588,9 +1588,11 @@ describe('release-merge', () => {
 
         await assert.rejects(runMerge({ github, core, env: mergeEnv() }), /main into develop stopped on a conflict/)
 
+        // The trial merge brings main and the release branch into develop, and the conflict can
+        // come from either. So the instruction merges both into develop, and main does not change.
         assert.match(
           logged(),
-          /^MERGE_CONFLICT: merging main into develop conflicted\. Merge release\/M26\.test into develop by hand, resolve the conflict and push develop\. Then run this step again\. Nothing was merged: main and develop are as they were\.$/m
+          /^MERGE_CONFLICT: merging main into develop conflicted\. Merge main into develop by hand, then release\/M26\.test into develop, resolve the conflict and push develop\. Then run this step again\. Nothing was merged: main and develop are as they were\.$/m
         )
         assert.strictEqual(outputs().conflict, 'develop')
         // The trial merges were made on the temporary branches only: the pull request is not merged.

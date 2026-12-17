@@ -1349,13 +1349,15 @@ async function runMerge({ github, core, env }) {
         `both branches. ${restore} Then run this step again: it finds the merges done and goes on with the release.`
   // With a pull request, the base may only take the release through it, so a conflict with the
   // base is resolved on the release branch, as on any pull request. A conflict with develop is
-  // resolved by merging the release branch into develop: develop then holds the lines that
-  // conflicted, and the base merges into it cleanly.
+  // resolved on develop alone. The trial merge brings the base and the release branch into
+  // develop, and the conflict can come from either one, so both are merged into develop by hand.
+  // Develop then holds every line that the trial merge brings, and the merge into it is clean.
   const howToResolveOnPull = (into) =>
     into === base
       ? `Merge ${base} into ${branch}, resolve the conflict and push ${branch}, so pull request #${openPull.number} ` +
         `(${openPull.html_url}) can be merged. Then start the deploy again${pullNumber === null ? ` on ${branch}` : ''}.`
-      : `Merge ${branch} into ${develop} by hand, resolve the conflict and push ${develop}. Then run this step again.`
+      : `Merge ${base} into ${develop} by hand, then ${branch} into ${develop}, resolve the conflict and push ${develop}. ` +
+        'Then run this step again.'
   // What to do when GitHub refuses the update because a branch only takes pull requests, by a
   // protection that the rulesets did not show. GitHub's answer names the branch.
   const whenPullRequired = (reason) => {

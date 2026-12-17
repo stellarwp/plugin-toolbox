@@ -397,9 +397,11 @@ the base. The branch to change depends on the merge that conflicted:
   the base drop an approval when a commit is pushed, approve the pull request again. Then start
   the deploy again, as a new run. A re-run of the failed job would still use the commit from
   before the push.
-- **The base into develop.** Merge the release branch into develop by hand, resolve the conflict
-  and push develop. After that, the merge of the base into develop has no conflict. Then run the
-  step again.
+- **The base into develop.** Merge the base into develop by hand, then the release branch into
+  develop. Resolve the conflict and push develop. The trial merge brings both branches into
+  develop, and the conflict can come from either one. After the two merges, develop has every
+  line that the trial merge brings, so the next run's merge into develop has no conflict. The base
+  does not change. Then run the step again.
 - **The base into develop, after the pull request is merged.** This happens when the base
   received a commit between the trial merge and the merge of the pull request. The base then has
   the release, and the message of the step says so. Merge the base into develop by hand, resolve
