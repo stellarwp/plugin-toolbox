@@ -1502,7 +1502,15 @@ describe('release-merge', () => {
           pulls: [pull()],
           merges: answers,
           ...options,
-          extra: [pullMerge(answer), { method: 'DELETE', path: API.ref(TEMP_AFTER_PULL), status: 204 }, ...(options.extra ?? [])],
+          extra: [
+            pullMerge(answer),
+            { method: 'DELETE', path: API.ref(TEMP_AFTER_PULL), status: 204 },
+            ...(options.extra ?? []),
+            // Once merged, the pull request is read again, and so is its merge commit: made on
+            // main's tip, from the release branch's tip.
+            { method: 'GET', path: API.pull(PULL_NUMBER), body: pull({ state: 'closed', merged: true, merge_commit_sha: PULL_MERGED }) },
+            commit(PULL_MERGED, [TIP.main, TIP['release/M26.test']]),
+          ],
         })
       }
 
@@ -1845,7 +1853,9 @@ describe('release-merge', () => {
       })
 
       it('does not say nothing was merged when the pull request merge got no answer and the pull request cannot be read', async (t) => {
-        const { github } = await octokitFor(withPull({ answer: PULL_MERGE.unanswered }))
+        const { github } = await octokitFor(
+          withPull({ answer: PULL_MERGE.unanswered, extra: [{ method: 'GET', path: API.pull(PULL_NUMBER), status: 500, body: { message: 'Server Error' } }] })
+        )
         const { core } = await coreWithOutputs(t)
 
         await assert.rejects(runMerge({ github, core, env: mergeEnv() }), (error) => {
@@ -1856,6 +1866,140 @@ describe('release-merge', () => {
           )
 
           return true
+        })
+      })
+
+      describe('when the merge commit of the pull request is not the release that was checked', () => {
+        /** Develop is not written: no third temporary branch, no merge into it and no update. */
+        const DEVELOP_UNTOUCHED = [
+          `POST ${API.refs}`,
+          `POST ${API.merges}`,
+          `POST ${API.refs}`,
+          `POST ${API.merges}`,
+          `PUT ${API.pullMerge(PULL_NUMBER)}`,
+          `DELETE ${API.ref(TEMP.main)}`,
+          `DELETE ${API.ref(TEMP.develop)}`,
+        ]
+
+        it('stops before develop when GitHub merged the pull request into another base', async (t) => {
+          // Someone changed the base of the pull request after this step read it. The merge
+          // endpoint merges into the base that the pull request has when the request arrives.
+          const { github, requests } = await octokitFor(
+            withPull({ extra: [{ method: 'GET', path: API.pull(PULL_NUMBER), body: pull({ state: 'closed', merged: true, base: { ref: 'staging' } }) }] })
+          )
+          const { core, outputs } = await coreWithOutputs(t)
+
+          await assert.rejects(runMerge({ github, core, env: mergeEnv() }), (error) => {
+            assert.strictEqual(
+              error.message,
+              'GitHub merged pull request #42 into staging, not into main: the base of the pull request was changed while this ' +
+                'step was running. staging has the release as 2222222, and main and develop are as they were. Check staging and ' +
+                'the pull request (https://github.com/stellarwp/plugin/pull/42) before you release.'
+            )
+
+            return true
+          })
+          assert.deepStrictEqual(written(requests), DEVELOP_UNTOUCHED)
+          assert.deepStrictEqual(outputs(), {})
+        })
+
+        it('stops before develop when the merge on a request that got no answer merged another commit of the release branch', async (t) => {
+          // The request got no answer and was not applied. Meanwhile someone pushed to the release
+          // branch and merged the pull request at that commit.
+          const OTHER_MERGE = '6666666666666666666666666666666666666666'
+          const pushed = '9999999999999999999999999999999999999999'
+          const { github, requests } = await octokitFor(
+            withPull({
+              answer: PULL_MERGE.unanswered,
+              extra: [
+                { method: 'GET', path: API.pull(PULL_NUMBER), body: pull({ state: 'closed', merged: true, merge_commit_sha: OTHER_MERGE }) },
+                commit(OTHER_MERGE, [TIP.main, pushed]),
+              ],
+            })
+          )
+          const { core } = await coreWithOutputs(t)
+
+          await assert.rejects(runMerge({ github, core, env: mergeEnv() }), (error) => {
+            assert.strictEqual(
+              error.message,
+              'GitHub merged pull request #42 as 6666666, which merged 9999999, not aaaaaaa, the commit that this step checked: ' +
+                'release/M26.test received a commit, and the pull request was merged at it, while this step was running. main has ' +
+                'that merge, and develop was not changed. Check the pull request (https://github.com/stellarwp/plugin/pull/42), ' +
+                'and finish the release by hand or release another version.'
+            )
+
+            return true
+          })
+          assert.deepStrictEqual(written(requests), DEVELOP_UNTOUCHED)
+        })
+
+        it('stops before develop when the pull request was merged on a base that does not contain the tip the merges were tried on', async (t) => {
+          const RESET = '7777777777777777777777777777777777777777'
+          const { github, requests } = await octokitFor(
+            withPull({
+              extra: [
+                commit(PULL_MERGED, [RESET, TIP['release/M26.test']]),
+                { method: 'GET', path: API.compare(RESET, TIP.main), body: { status: 'diverged' } },
+              ],
+            })
+          )
+          const { core } = await coreWithOutputs(t)
+
+          await assert.rejects(runMerge({ github, core, env: mergeEnv() }), (error) => {
+            assert.strictEqual(
+              error.message,
+              'GitHub merged pull request #42 as 2222222 on 7777777, which does not contain bbbbbbb, the commit of main that the ' +
+                'merges were tried on: main was reset while this step was running. main has that merge, and develop was not ' +
+                'changed. Check main and the pull request (https://github.com/stellarwp/plugin/pull/42), and finish the release ' +
+                'by hand or release another version.'
+            )
+
+            return true
+          })
+          assert.deepStrictEqual(written(requests), DEVELOP_UNTOUCHED)
+        })
+
+        it('goes on when the base received a commit between the trial merge and the merge of the pull request', async (t) => {
+          // GitHub merges the pull request on the base's tip at that moment, which descends from
+          // the tip that the merges were tried on.
+          const LATER = '7777777777777777777777777777777777777777'
+          const { github, requests } = await octokitFor(
+            withPull({
+              merges: [MERGE.main, MERGE.develop, { status: 201, body: mergeCommit(DEVELOP_AFTER_PULL, [TIP.develop, PULL_MERGED]) }],
+              extra: [
+                commit(PULL_MERGED, [LATER, TIP['release/M26.test']]),
+                { method: 'GET', path: API.compare(LATER, TIP.main), body: { status: 'ahead' } },
+              ],
+            })
+          )
+          const { core, outputs } = await coreWithOutputs(t)
+
+          await runMerge({ github, core, env: mergeEnv() })
+
+          assert.deepStrictEqual(movesAsked(requests), [[{ name: 'refs/heads/develop', beforeOid: TIP.develop, afterOid: DEVELOP_AFTER_PULL }]])
+          assert.strictEqual(outputs()['base-sha'], PULL_MERGED)
+        })
+
+        it('does not go on when the pull request or its merge commit cannot be read again', async (t) => {
+          for (const [what, path] of [
+            ['the pull request', API.pull(PULL_NUMBER)],
+            ['that merge', API.commit(PULL_MERGED)],
+          ]) {
+            const { github, requests } = await octokitFor(withPull({ extra: [{ method: 'GET', path, status: 500, body: { message: 'Server Error' } }] }))
+            const { core } = await coreWithOutputs(t)
+
+            await assert.rejects(runMerge({ github, core, env: mergeEnv() }), (error) => {
+              assert.strictEqual(
+                error.message,
+                `GitHub merged pull request #42 as 2222222, but reading ${what} again failed (HTTP 500): Server Error, so this ` +
+                  'step cannot confirm that it is the release it checked. develop was not changed. Check the pull request ' +
+                  '(https://github.com/stellarwp/plugin/pull/42) before running this step again.'
+              )
+
+              return true
+            })
+            assert.deepStrictEqual(written(requests), DEVELOP_UNTOUCHED, what)
+          }
         })
       })
 
@@ -2260,6 +2404,7 @@ describe('release-merge', () => {
             { method: 'GET', path: API.pull(PULL_NUMBER), body: given },
             pullMerge(answer),
             ...(options.extra ?? []),
+            commit(PULL_MERGED, [TIP.main, TIP['release/M26.test']]),
           ],
         })
       }
@@ -2283,6 +2428,9 @@ describe('release-merge', () => {
           `POST ${API.refs}`,
           `POST ${API.merges}`,
           `PUT ${API.pullMerge(PULL_NUMBER)}`,
+          // The merge is checked: the pull request's base, then its merge commit.
+          `GET ${API.pull(PULL_NUMBER)}`,
+          `GET ${API.commit(PULL_MERGED)}`,
           `DELETE ${API.ref(TEMP.main)}`,
         ])
         assert.deepStrictEqual(

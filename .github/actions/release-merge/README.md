@@ -146,7 +146,12 @@ With a pull request, the action does the following in place of stages 3 to 5:
    `PUT /repos/{owner}/{repo}/pulls/{number}/merge`. The request asks for a merge commit, never a
    squash or a rebase. The request also carries the release branch's tip that the action read.
    GitHub refuses the merge if the release branch received a commit after that. `base-sha` is
-   the merge commit that GitHub answers with.
+   the merge commit that GitHub answers with. GitHub merges the pull request into the base that
+   the pull request has at that moment, so the action then reads the pull request and its merge
+   commit again. The pull request has to target the base still. The second parent of the merge
+   commit has to be the release branch's tip that the action read. The first parent has to be the
+   base's tip that the action read, or descend from it. If a check fails, the step fails before it
+   changes develop, and the message says what GitHub merged and where.
 3. **The merge into develop.** The action merges `base-sha` into develop on a third temporary
    branch, then moves develop to that merge commit. If this fails, the base has the release and
    develop does not. See [Both merges or neither](#both-merges-or-neither). For a repository
