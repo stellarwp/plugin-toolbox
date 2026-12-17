@@ -318,9 +318,10 @@ function readAgain(rules, later) {
       return rule
     }
 
+    const first = rule.responses?.[0] ?? { body: rule.body }
     const second = typeof later[name] === 'string' ? { body: { name, commit: { sha: later[name] } } } : later[name]
 
-    return { method: rule.method, path: rule.path, responses: [{ body: rule.body }, second] }
+    return { method: rule.method, path: rule.path, responses: [first, second] }
   })
 }
 
@@ -1570,7 +1571,8 @@ describe('release-merge', () => {
 
       /** The rules of a repository whose release branch has an open pull request into main. */
       function withPull({ answer = PULL_MERGE.done, merges: answers = [MERGE.main, MERGE.develop, MERGE_AFTER_PULL], ...options } = {}) {
-        return repositoryWith({
+        // After the merge, main is read again, at the pull request's merge commit.
+        return readAgain(repositoryWith({
           pulls: [pull()],
           merges: answers,
           ...options,
@@ -1583,7 +1585,7 @@ describe('release-merge', () => {
             { method: 'GET', path: API.pull(PULL_NUMBER), body: pull({ state: 'closed', merged: true, merge_commit_sha: PULL_MERGED }) },
             commit(PULL_MERGED, [TIP.main, TIP['release/M26.test']]),
           ],
-        })
+        }), { main: PULL_MERGED })
       }
 
       it('merges the pull request at the tip it read, then merges that merge commit into develop and moves only develop', async (t) => {
@@ -2029,6 +2031,43 @@ describe('release-merge', () => {
             return true
           })
           assert.deepStrictEqual(written(requests), DEVELOP_UNTOUCHED)
+        })
+
+        it('stops before develop when the base no longer contains the merge commit', async (t) => {
+          // Someone reset main right after GitHub merged the pull request.
+          const RESET = '4444444444444444444444444444444444444444'
+          const { github, requests } = await octokitFor(
+            readAgain(withPull({ extra: [{ method: 'GET', path: API.compare(RESET, PULL_MERGED), body: { status: 'diverged' } }] }), {
+              main: RESET,
+            })
+          )
+          const { core } = await coreWithOutputs(t)
+
+          await assert.rejects(runMerge({ github, core, env: mergeEnv() }), (error) => {
+            assert.strictEqual(
+              error.message,
+              'GitHub merged pull request #42 as 2222222, but main, now at 4444444, does not contain it: main was reset after ' +
+                'the merge. develop was not changed. Check main and the pull request (https://github.com/stellarwp/plugin/pull/42), ' +
+                'and finish the release by hand or release another version.'
+            )
+
+            return true
+          })
+          assert.deepStrictEqual(written(requests), DEVELOP_UNTOUCHED)
+        })
+
+        it('goes on when the base received another commit after the merge of the pull request', async (t) => {
+          const NEXT = '4444444444444444444444444444444444444444'
+          const { github, requests } = await octokitFor(
+            readAgain(withPull({ extra: [{ method: 'GET', path: API.compare(NEXT, PULL_MERGED), body: { status: 'ahead' } }] }), { main: NEXT })
+          )
+          const { core, outputs } = await coreWithOutputs(t)
+
+          await runMerge({ github, core, env: mergeEnv() })
+
+          // Develop receives the pull request's merge commit, not main's later tip.
+          assert.deepStrictEqual(movesAsked(requests), [[{ name: 'refs/heads/develop', beforeOid: TIP.develop, afterOid: DEVELOP_AFTER_PULL }]])
+          assert.strictEqual(outputs()['base-sha'], PULL_MERGED)
         })
 
         it('goes on when the base received a commit between the trial merge and the merge of the pull request', async (t) => {
@@ -2501,7 +2540,7 @@ describe('release-merge', () => {
     describe('with the pr input', () => {
       /** The rules of a repository where the pull request is read by its number. */
       function withPullInput({ given = pull(), answer = PULL_MERGE.done, ...options } = {}) {
-        return repositoryWith({
+        const rules = repositoryWith({
           ...options,
           extra: [
             { method: 'GET', path: API.pull(PULL_NUMBER), body: given },
@@ -2510,6 +2549,9 @@ describe('release-merge', () => {
             commit(PULL_MERGED, [TIP.main, TIP['release/M26.test']]),
           ],
         })
+
+        // An open pull request gets merged, and main is then read again at its merge commit.
+        return given.merged ? rules : readAgain(rules, { main: PULL_MERGED })
       }
 
       it('reads that pull request and merges it, without listing pull requests or reading the release branch by name', async (t) => {
@@ -2535,9 +2577,11 @@ describe('release-merge', () => {
           `GET ${API.file('plugin.php', MERGED.main)}`,
           `GET ${API.file('readme.txt', MERGED.main)}`,
           `PUT ${API.pullMerge(PULL_NUMBER)}`,
-          // The merge is checked: the pull request's base, then its merge commit and its version.
+          // The merge is checked: the pull request's base, its merge commit, that main holds it, and
+          // its version.
           `GET ${API.pull(PULL_NUMBER)}`,
           `GET ${API.commit(PULL_MERGED)}`,
+          `GET ${API.branch('main')}`,
           `GET ${API.file('.puprc', PULL_MERGED)}`,
           `GET ${API.file('plugin.php', PULL_MERGED)}`,
           `GET ${API.file('readme.txt', PULL_MERGED)}`,

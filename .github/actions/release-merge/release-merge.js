@@ -797,13 +797,14 @@ async function mergePull({ github, core, owner, repo, pull, sha, base, nothingMe
  * The merge endpoint merges into the base that the pull request has when the request arrives, and
  * its `sha` parameter only holds for that request. So three things can differ from what the step
  * read: someone changed the base of the pull request, someone pushed to the release branch and
- * merged the pull request after a request that got no answer, or someone reset the base. The checks
- * run after GitHub applied the merge, which the step cannot take back, so they stop the step before
- * the next write and say what happened.
+ * merged the pull request after a request that got no answer, or someone reset the base, before or
+ * after the merge. The checks run after GitHub applied the merge, which the step cannot take back,
+ * so they stop the step before the next write and say what happened.
  *
  * The base may have received a commit since the trial merges: GitHub then merges on that commit.
  * So the first parent of the merge commit has to be the tip that the merges were tried on, or
- * descend from it.
+ * descend from it. And the base has to contain the merge commit still, because develop receives it
+ * and the release is built from it.
  *
  * @param {object}      options
  * @param {object}      options.github    The Octokit github-script supplies.
@@ -818,8 +819,8 @@ async function mergePull({ github, core, owner, repo, pull, sha, base, nothingMe
  * @param {string|null} options.develop   The develop branch, or null.
  *
  * @throws {Error} When the pull request was merged into another branch, the merge commit merged
- *                 another commit or was made on a base that does not contain `baseTip`, or a read
- *                 fails.
+ *                 another commit or was made on a base that does not contain `baseTip`, the base no
+ *                 longer contains the merge commit, or a read fails.
  *
  * @returns {Promise<void>} Resolves when the merge commit is the release that was checked.
  */
@@ -828,7 +829,7 @@ async function confirmPullMerge({ github, owner, repo, pull, sha, branch, branch
   const developState = develop === null ? '' : ` ${develop} was not changed.`
   const unconfirmed = (what, error) =>
     new Error(
-      `${merged}, but reading ${what} again failed (HTTP ${error?.status}): ${githubAnswer(error)}, so this step cannot confirm ` +
+      `${merged}, but ${what} failed (HTTP ${error?.status}): ${githubAnswer(error)}, so this step cannot confirm ` +
         `that it is the release it checked.${developState} Check the pull request (${pull.html_url}) before running this step again.`
     )
 
@@ -836,7 +837,7 @@ async function confirmPullMerge({ github, owner, repo, pull, sha, branch, branch
   try {
     now = (await github.rest.pulls.get({ owner, repo, pull_number: pull.number })).data
   } catch (error) {
-    throw unconfirmed('the pull request', error)
+    throw unconfirmed('reading the pull request again', error)
   }
   if (now.base?.ref !== base) {
     const into = now.base?.ref
@@ -852,7 +853,7 @@ async function confirmPullMerge({ github, owner, repo, pull, sha, branch, branch
   try {
     parents = (await github.rest.repos.getCommit({ owner, repo, ref: sha })).data.parents ?? []
   } catch (error) {
-    throw unconfirmed('that merge', error)
+    throw unconfirmed('reading that merge again', error)
   }
   const baseHasIt = `${base} has that merge${develop === null ? '.' : `, and ${develop} was not changed.`}`
 
@@ -873,7 +874,7 @@ async function confirmPullMerge({ github, owner, repo, pull, sha, branch, branch
       const { data } = await github.rest.repos.compareCommitsWithBasehead({ owner, repo, basehead: `${baseTip}...${madeOn}` })
       onTried = data.status === 'ahead' || data.status === 'identical'
     } catch (error) {
-      throw unconfirmed(`the commit it was made on, ${shortSha(madeOn)},`, error)
+      throw unconfirmed(`comparing ${shortSha(madeOn)}, the commit it was made on, with ${shortSha(baseTip)}`, error)
     }
   }
   if (!onTried) {
@@ -882,6 +883,29 @@ async function confirmPullMerge({ github, owner, repo, pull, sha, branch, branch
         `${shortSha(baseTip)}, the commit of ${base} that the merges were tried on: ${base} was reset while this step was ` +
         `running. ${baseHasIt} Check ${base} and the pull request (${pull.html_url}), and finish the release by hand or release ` +
         'another version.'
+    )
+  }
+
+  // The merge commit is what develop receives and what is built, so the base has to hold it still.
+  let baseNow
+  try {
+    baseNow = (await github.rest.repos.getBranch({ owner, repo, branch: base })).data.commit.sha
+  } catch (error) {
+    throw unconfirmed(`reading ${base} again`, error)
+  }
+  let onBase = baseNow === sha
+  if (!onBase) {
+    try {
+      const { data } = await github.rest.repos.compareCommitsWithBasehead({ owner, repo, basehead: `${sha}...${baseNow}` })
+      onBase = data.status === 'ahead' || data.status === 'identical'
+    } catch (error) {
+      throw unconfirmed(`comparing ${base}, now at ${shortSha(baseNow)}, with it`, error)
+    }
+  }
+  if (!onBase) {
+    throw new Error(
+      `${merged}, but ${base}, now at ${shortSha(baseNow)}, does not contain it: ${base} was reset after the merge.${developState} ` +
+        `Check ${base} and the pull request (${pull.html_url}), and finish the release by hand or release another version.`
     )
   }
 }
