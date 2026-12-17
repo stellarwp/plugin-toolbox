@@ -642,6 +642,8 @@ to the action:
 - The action does not take a bypass list into account. The rulesets that the action reads do not
   say who can bypass them. So if a ruleset requires a pull request on the base, the release needs
   its pull request, also when the actor behind the token is on the bypass list of that ruleset.
+  With no pull request, the step stops before it tries the update. Open the pull request, and the
+  token merges it.
 - If a ruleset requires a pull request on develop, pass `develop-branch: ''`, and bring the
   release into develop with a pull request from the base after the release. With a pull request
   for the release, the action reads the rulesets of develop too. If one of them requires a pull
@@ -666,8 +668,10 @@ The token does not approve the release. A person approves the pull request on Gi
 base requires that. The caller can also put the job in an environment with required reviewers. The
 release branch reaches this step after its review and its QA approval.
 
-If the repository's rules need another actor, pass a GitHub App installation token that is created
-in the run. Do not pass a personal access token.
+If the repository's rules need another actor, for example to create the temporary branches, pass
+a GitHub App installation token that is created in the run. Do not pass a personal access token.
+Another actor does not change the stop of a base that requires a pull request: the release still
+needs its pull request.
 
 release-publish creates the tag. What its token needs is in
 [release-publish → The token](../release-publish/README.md#the-token).
