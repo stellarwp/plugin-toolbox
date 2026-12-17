@@ -453,7 +453,8 @@ async function readPull({ github, owner, repo, number, branch, base }) {
  * Looks for the open pull request from the release branch into the base.
  *
  * The `head` filter names the owner and the branch. A fork that the same owner has can hold a
- * branch of that name, so the pull request is the one whose branch is in this repository.
+ * branch of that name, so the pull request is the one whose branch is in this repository. The list
+ * is read page by page until that pull request is found.
  *
  * A token that may not list pull requests gets a 403 or a 404 in a private repository. The step
  * then warns and goes on as it did before it looked for pull requests, so a caller whose job only
@@ -475,9 +476,15 @@ async function readPull({ github, owner, repo, number, branch, base }) {
  */
 async function findOpenPull({ github, core, owner, repo, branch, base, nothingMerged }) {
   try {
-    const { data } = await github.rest.pulls.list({ owner, repo, state: 'open', head: `${owner}:${branch}`, base })
+    const pages = github.paginate.iterator(github.rest.pulls.list, { owner, repo, state: 'open', head: `${owner}:${branch}`, base, per_page: 100 })
+    for await (const { data } of pages) {
+      const found = data.find((candidate) => candidate.head.repo?.full_name === `${owner}/${repo}`)
+      if (found !== undefined) {
+        return { pull: found, refused: null }
+      }
+    }
 
-    return { pull: data.find((found) => found.head.repo?.full_name === `${owner}/${repo}`) ?? null, refused: null }
+    return { pull: null, refused: null }
   } catch (error) {
     if (error?.status === 403 || error?.status === 404) {
       core.warning(
@@ -504,9 +511,10 @@ async function findOpenPull({ github, core, owner, repo, branch, base, nothingMe
  * commit that merged the release branch, but the merged pull request still names that commit.
  *
  * - With the `pr` input, the pull request is the one that runMerge read.
- * - Without it, the pull request is the merged one among the closed pull requests from the release
+ * - Without it, the pull request is a merged one among the closed pull requests from the release
  *   branch into the base. It has to come from a branch of this repository and be at the release
- *   branch's tip that runMerge read.
+ *   branch's tip that runMerge read. The list is read page by page, and each pull request that fits
+ *   is checked until one passes.
  *
  * The commit is used only when it merged the release branch, so its second parent is the release
  * branch's tip, and when the base contains it.
@@ -529,16 +537,36 @@ async function findOpenPull({ github, core, owner, repo, branch, base, nothingMe
  *          request, or null when no merged pull request names a commit that passes both checks.
  */
 async function findPullMerge({ github, owner, repo, branch, base, branchSha, baseTip, pull, nothingMerged }) {
-  let merged = null
+  // The merge commit of one merged pull request, when it passes both checks.
+  const checked = async (merged) => {
+    const sha = merged.merge_commit_sha
+    if (typeof sha !== 'string' || !COMMIT_PATTERN.test(sha)) {
+      return null
+    }
+    if (!(await commitMergesBranch({ github, owner, repo, branch, ref: branchSha, sha }))) {
+      return null
+    }
+    const label = `the merge commit of pull request #${merged.number}`
+    if (!(await commitContainsBranch({ github, owner, repo, branch: label, ref: sha, sha: baseTip }))) {
+      return null
+    }
+
+    return { sha, number: merged.number }
+  }
+
   if (pull !== null) {
-    merged = pull.merged ? pull : null
-  } else {
+    return pull.merged ? checked(pull) : null
+  }
+
+  // The list is read page by page, and every pull request that fits is checked until one passes. A
+  // release branch that is used again has more than one closed pull request into the base.
+  const pages = github.paginate
+    .iterator(github.rest.pulls.list, { owner, repo, state: 'closed', head: `${owner}:${branch}`, base, per_page: 100 })
+    [Symbol.asyncIterator]()
+  for (;;) {
+    let page
     try {
-      const { data } = await github.rest.pulls.list({ owner, repo, state: 'closed', head: `${owner}:${branch}`, base })
-      merged =
-        data.find(
-          (found) => found.head.repo?.full_name === `${owner}/${repo}` && found.merged_at != null && found.head.sha === branchSha
-        ) ?? null
+      page = await pages.next()
     } catch (error) {
       // A token that may not list pull requests finds no merge commit, and the retry is refused
       // as it is without a pull request.
@@ -550,21 +578,20 @@ async function findPullMerge({ github, owner, repo, branch, base, branchSha, bas
         `Looking for the merged pull request of ${branch} into ${base} failed (HTTP ${error?.status}): ${githubAnswer(error)}. ${nothingMerged}`
       )
     }
-  }
+    if (page.done) {
+      return null
+    }
 
-  const sha = merged?.merge_commit_sha
-  if (typeof sha !== 'string' || !COMMIT_PATTERN.test(sha)) {
-    return null
+    for (const found of page.value.data) {
+      if (found.head.repo?.full_name !== `${owner}/${repo}` || found.merged_at == null || found.head.sha !== branchSha) {
+        continue
+      }
+      const result = await checked(found)
+      if (result !== null) {
+        return result
+      }
+    }
   }
-  if (!(await commitMergesBranch({ github, owner, repo, branch, ref: branchSha, sha }))) {
-    return null
-  }
-  const label = `the merge commit of pull request #${merged.number}`
-  if (!(await commitContainsBranch({ github, owner, repo, branch: label, ref: sha, sha: baseTip }))) {
-    return null
-  }
-
-  return { sha, number: merged.number }
 }
 
 /**

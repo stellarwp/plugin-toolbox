@@ -90,7 +90,7 @@ const API = {
   graphql: '/graphql',
   // The open pull requests from a branch of this repository into a base branch.
   pulls: (branch = 'release/M26.test', base = 'main', state = 'open') =>
-    `${REPO}/pulls?state=${state}&head=${encodeURIComponent(`stellarwp:${branch}`)}&base=${encodeURIComponent(base)}`,
+    `${REPO}/pulls?state=${state}&head=${encodeURIComponent(`stellarwp:${branch}`)}&base=${encodeURIComponent(base)}&per_page=100`,
   // The closed pull requests, merged or not, of the same branch into the same base.
   closedPulls: (branch = 'release/M26.test', base = 'main') => API.pulls(branch, base, 'closed'),
   pull: (number) => `${REPO}/pulls/${number}`,
@@ -1726,6 +1726,23 @@ describe('release-merge', () => {
         assert.strictEqual(outputs()['base-sha'], PULL_MERGED)
       })
 
+      it('finds the pull request on a later page of the list', async (t) => {
+        const fork = pull({ number: 7, html_url: 'https://github.com/stellarwp/plugin/pull/7', head: { ...pull().head, repo: { full_name: 'stellarwp/plugin-fork' } } })
+        const { github, requests } = await octokitFor(
+          withPull().map((rule) =>
+            rule.path === API.pulls()
+              ? { ...rule, body: [fork], headers: { link: `<https://api.github.com${API.pulls()}&page=2>; rel="next"` } }
+              : rule
+          ).concat([{ method: 'GET', path: `${API.pulls()}&page=2`, body: [pull()] }])
+        )
+        const { core, outputs } = await coreWithOutputs(t)
+
+        await runMerge({ github, core, env: mergeEnv() })
+
+        assert.ok(written(requests).includes(`PUT ${API.pullMerge(PULL_NUMBER)}`), written(requests).join('\n'))
+        assert.strictEqual(outputs()['base-sha'], PULL_MERGED)
+      })
+
       it('merges without a pull request when the only one with that branch name comes from a fork', async (t) => {
         const fork = pull({ number: 7, head: { ...pull().head, repo: { full_name: 'stellarwp/plugin-fork' } } })
         const { github, requests } = await octokitFor(repositoryWith({ pulls: [fork] }))
@@ -1989,6 +2006,38 @@ describe('release-merge', () => {
           assert.match(logged(), /main has moved on since pull request #42 was merged: 4\.17\.0 builds at 2222222222222222222222222222222222222222, the commit that merged release\/M26\.test into main\./)
           // The open pull requests are not looked for: main already has the release.
           assert.ok(!requested(requests).includes(`GET ${API.pulls()}`), requested(requests).join('\n'))
+        })
+
+        it('finds the merged pull request on a later page of the closed pull requests', async (t) => {
+          const closedPulls = {
+            body: [pull({ number: 41, state: 'closed', merged_at: null, merge_commit_sha: OTHER })],
+            headers: { link: `<https://api.github.com${API.closedPulls()}&page=2>; rel="next"` },
+          }
+          const { github, requests } = await octokitFor(
+            movedOn({ closedPulls }).concat([{ method: 'GET', path: `${API.closedPulls()}&page=2`, body: [MERGED_PULL] }])
+          )
+          const { core, outputs } = await coreWithOutputs(t)
+
+          await runMerge({ github, core, env: mergeEnv() })
+
+          assert.deepStrictEqual(movesAsked(requests), [[{ name: 'refs/heads/develop', beforeOid: TIP.develop, afterOid: DEVELOP_AFTER_PULL }]])
+          assert.strictEqual(outputs()['base-sha'], PULL_MERGED)
+        })
+
+        it('goes past a merged pull request whose merge commit does not check out, to the one that does', async (t) => {
+          // An earlier pull request of a reused release branch was merged at the same commit, and
+          // its merge commit did not merge the release branch: its second parent is another commit.
+          const EARLIER = '7777777777777777777777777777777777777777'
+          const closedPulls = {
+            body: [pull({ number: 40, state: 'closed', merged_at: '2026-12-16T12:00:00Z', merge_commit_sha: EARLIER }), MERGED_PULL],
+          }
+          const { github, requests } = await octokitFor(movedOn({ closedPulls }).concat([commit(EARLIER, [TIP.main, OTHER])]))
+          const { core, outputs } = await coreWithOutputs(t)
+
+          await runMerge({ github, core, env: mergeEnv() })
+
+          assert.deepStrictEqual(movesAsked(requests), [[{ name: 'refs/heads/develop', beforeOid: TIP.develop, afterOid: DEVELOP_AFTER_PULL }]])
+          assert.strictEqual(outputs()['base-sha'], PULL_MERGED)
         })
 
         it('refuses the retry as before when the merge commit of the pull request does not check out', async (t) => {
