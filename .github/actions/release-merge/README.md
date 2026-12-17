@@ -207,7 +207,10 @@ that the action read.
   contains the head commit of the pull request. Then the action follows the retry rules of
   stage 3 of [What it does](#what-it-does). The retry works after the repository deleted the
   release branch. If someone merged the pull request with a squash or a rebase, the base does not
-  contain that commit, and the action refuses the retry.
+  contain that commit, and the action refuses the retry. When the merge commit that the pull
+  request records merged the release branch, the base has to contain that commit, and `base-sha`
+  is that commit. A base that does not contain it was reset or rewritten after the merge, and the
+  action refuses the retry, also when the base's tip merged the release branch again.
 - If the pull request was closed without a merge, the action refuses the pull request.
 
 ## Both merges or neither

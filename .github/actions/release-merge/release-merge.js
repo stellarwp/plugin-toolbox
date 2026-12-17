@@ -510,11 +510,11 @@ async function findOpenPull({ github, core, owner, repo, branch, base, nothingMe
  * another pull request can reach the base before the next run. The base's tip is then not the
  * commit that merged the release branch, but the merged pull request still names that commit.
  *
- * - With the `pr` input, the pull request is the one that runMerge read.
- * - Without it, the pull request is a merged one among the closed pull requests from the release
- *   branch into the base. It has to come from a branch of this repository and be at the release
- *   branch's tip that runMerge read. The list is read page by page, and each pull request that fits
- *   is checked until one passes.
+ * This is the search of a run without the `pr` input: runMerge reads the merge commit of the pull
+ * request that the input names itself. The pull request is a merged one among the closed pull
+ * requests from the release branch into the base. It has to come from a branch of this repository
+ * and be at the release branch's tip that runMerge read. The list is read page by page, and each
+ * pull request that fits is checked until one passes.
  *
  * The commit is used only when it merged the release branch, so its second parent is the release
  * branch's tip, and when the base contains it.
@@ -527,7 +527,6 @@ async function findOpenPull({ github, core, owner, repo, branch, base, nothingMe
  * @param {string}      options.base          The base branch.
  * @param {string}      options.branchSha     The release branch's tip as it was read.
  * @param {string}      options.baseTip       The base's tip as it was read.
- * @param {object|null} options.pull          The pull request that the `pr` input names, or null.
  * @param {string}      options.nothingMerged The sentence that closes the error message.
  *
  * @throws {Error} When the closed pull requests cannot be listed for any reason but a missing
@@ -536,7 +535,7 @@ async function findOpenPull({ github, core, owner, repo, branch, base, nothingMe
  * @returns {Promise<{sha: string, number: number}|null>} The merge commit and the number of its pull
  *          request, or null when no merged pull request names a commit that passes both checks.
  */
-async function findPullMerge({ github, owner, repo, branch, base, branchSha, baseTip, pull, nothingMerged }) {
+async function findPullMerge({ github, owner, repo, branch, base, branchSha, baseTip, nothingMerged }) {
   // The merge commit of one merged pull request, when it passes both checks.
   const checked = async (merged) => {
     const sha = merged.merge_commit_sha
@@ -552,10 +551,6 @@ async function findPullMerge({ github, owner, repo, branch, base, branchSha, bas
     }
 
     return { sha, number: merged.number }
-  }
-
-  if (pull !== null) {
-    return pull.merged ? checked(pull) : null
   }
 
   // The list is read page by page, and every pull request that fits is checked until one passes. A
@@ -1424,6 +1419,16 @@ async function runMerge({ github, core, env }) {
     return { merged: true, sha }
   }
   const developMessage = `Merge ${base} back into ${develop} (${branch})`
+  // The merge commit that the merged pull request of the `pr` input records, when its second parent
+  // is the release branch's tip; null otherwise.
+  const recordedPullMerge = async () => {
+    const sha = pull.merge_commit_sha
+    if (typeof sha !== 'string' || !COMMIT_PATTERN.test(sha)) {
+      return null
+    }
+
+    return (await commitMergesBranch({ github, owner, repo, branch, ref: branchSha, sha })) ? sha : null
+  }
 
   let mergedBase
   let mergedDevelop = null
@@ -1448,26 +1453,52 @@ async function runMerge({ github, core, env }) {
     // published, the retry builds the commit the tag was made from, what was published, and the base
     // moving on changes nothing. When it is not, the retry builds the commit that merged the branch:
     //
+    // - The merge commit that the pull request of the `pr` input records, when its second parent is
+    //   the release branch's tip. It is the record of the release's merge, so the base has to
+    //   contain it. A base that does not was reset or rewritten, and its tip can carry other
+    //   changes, even when that tip merged the same commit again. A pull request merged by hand can
+    //   record another kind of commit, and then the rules below apply.
     // - The base's tip, when it is that merge commit.
     // - The base's tip, when the base was fast-forwarded to the release branch. A merge by hand
     //   leaves that when the branch already contains the base, as a hotfix cut from the base does,
     //   and a release cut from a develop that the base was merged back into. That tip holds nothing
     //   but the release.
-    // - The merge commit of the release's merged pull request, when the base has moved on since.
-    //   findPullMerge checks that it merged the branch and that the base contains it. Develop then
-    //   receives that commit, not the base's tip.
+    // - The merge commit of the release's merged pull request, when the base has moved on since and
+    //   the run has no `pr` input. findPullMerge checks that it merged the branch and that the base
+    //   contains it. Develop then receives that commit, not the base's tip.
     //
     // Any other tip is refused.
     baseSha = baseMerge.sha
+    const recorded = !mergedBase && !tagged && pull !== null && pull.merged ? await recordedPullMerge() : null
     if (!mergedBase) {
       if (tagged) {
         baseSha = tagSha
         core.info(`${version} builds at ${tagSha}, the commit it was published from.`)
+      } else if (recorded !== null) {
+        const label = `the merge commit of pull request #${pull.number}`
+        if (recorded !== baseTip && !(await commitContainsBranch({ github, owner, repo, branch: label, ref: recorded, sha: baseTip }))) {
+          throw new Error(
+            `Pull request #${pull.number} merged ${branch} as ${shortSha(recorded)}, and ${base}, at ${shortSha(baseTip)}, does not ` +
+              `contain that commit: ${base} was reset or rewritten since. This step only goes on from the pull request's merge ` +
+              `commit, so finish the release by hand or release another version. ${nothingMerged}`
+          )
+        }
+
+        baseSha = recorded
+        if (recorded !== baseTip) {
+          core.info(
+            `${base} has moved on since pull request #${pull.number} was merged: ${version} builds at ${recorded}, ` +
+              `the commit that merged ${branch} into ${base}.`
+          )
+        }
       } else if (
         baseTip !== branchSha &&
         !(await commitMergesBranch({ github, owner, repo, branch, ref: branchSha, sha: baseTip }))
       ) {
-        const pullMerge = await findPullMerge({ github, owner, repo, branch, base, branchSha, baseTip, pull, nothingMerged })
+        // A pull request that the `pr` input names, and whose merge commit was not recognized above,
+        // leaves no other commit to look for.
+        const pullMerge =
+          pull === null ? await findPullMerge({ github, owner, repo, branch, base, branchSha, baseTip, nothingMerged }) : null
         if (pullMerge === null) {
           throw new Error(
             `${base} already had ${branch} and has moved on since: its tip ${baseTip} is not the commit that merged ` +

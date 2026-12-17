@@ -2381,6 +2381,66 @@ describe('release-merge', () => {
         assert.deepStrictEqual(written(refused.requests), [])
       })
 
+      it("refuses a merged pull request whose merge commit the base no longer contains, even when the base's tip merged the same commit", async (t) => {
+        // The pull request merged the release as PULL_MERGED. Then main was reset and the same
+        // release commit was merged again on another commit. That tip merges the release branch
+        // too, but it is not what the pull request merged, and it can carry other changes.
+        const again = '5555555555555555555555555555555555555555'
+        const merged = pull({ state: 'closed', merged: true, merge_commit_sha: PULL_MERGED })
+        const { github, requests } = await octokitFor(
+          withPullInput({
+            given: merged,
+            branches: ['main', 'develop'],
+            extra: [
+              holds(again),
+              commit(again, ['8888888888888888888888888888888888888888', TIP['release/M26.test']]),
+              commit(PULL_MERGED, [TIP.main, TIP['release/M26.test']]),
+              { method: 'GET', path: API.compare(again, PULL_MERGED), body: { status: 'diverged' } },
+              holds(TIP.develop, again),
+            ],
+          }).map((rule) => (rule.path === API.branch('main') ? { ...rule, body: { name: 'main', commit: { sha: again } } } : rule))
+        )
+        const { core, outputs } = await coreWithOutputs(t)
+
+        await assert.rejects(runMerge({ github, core, env: mergeEnv({ INPUT_PR: '42' }) }), (error) => {
+          assert.strictEqual(
+            error.message,
+            'Pull request #42 merged release/M26.test as 2222222, and main, at 5555555, does not contain that commit: main was ' +
+              "reset or rewritten since. This step only goes on from the pull request's merge commit, so finish the release by " +
+              'hand or release another version. Nothing was merged: main and develop are as they were.'
+          )
+
+          return true
+        })
+        assert.deepStrictEqual(written(requests), [])
+        assert.deepStrictEqual(outputs(), {})
+      })
+
+      it('goes on from a fast-forward by hand, where the pull request records the release commit itself', async (t) => {
+        // A conflict resolved by hand can leave main fast-forwarded to the release branch. GitHub
+        // then marks the pull request as merged, and its merge commit is no merge of the branch.
+        const merged = pull({ state: 'closed', merged: true, merge_commit_sha: TIP['release/M26.test'] })
+        const { github, requests } = await octokitFor(
+          withPullInput({
+            given: merged,
+            branches: ['main', 'develop'],
+            extra: [
+              holds(TIP['release/M26.test']),
+              commit(TIP['release/M26.test'], [TIP.main]),
+              holds(TIP.develop, TIP['release/M26.test']),
+            ],
+          }).map((rule) =>
+            rule.path === API.branch('main') ? { ...rule, body: { name: 'main', commit: { sha: TIP['release/M26.test'] } } } : rule
+          )
+        )
+        const { core, outputs } = await coreWithOutputs(t)
+
+        await runMerge({ github, core, env: mergeEnv({ INPUT_PR: '42' }) })
+
+        assert.deepStrictEqual(written(requests), [])
+        assert.strictEqual(outputs()['base-sha'], TIP['release/M26.test'])
+      })
+
       it('refuses a merged pull request whose commit the base does not hold', async (t) => {
         const merged = pull({ state: 'closed', merged: true, merge_commit_sha: PULL_MERGED })
         const { github, requests } = await octokitFor(withPullInput({ given: merged }))
