@@ -10,9 +10,10 @@
 #
 # When the release branch has an open pull request into the base, the action merges that pull
 # request, so GitHub applies the rules of the base to it. Both merges are still tried on temporary
-# branches first, so a conflict still leaves both branches as they were. Then the action merges the
-# pull request, and merges its merge commit into develop. These are two writes. If the second one
-# fails, the base has the release, and the next run merges only into develop. When another commit
+# branches first, so a conflict in that trial leaves both branches as they were. Then the action
+# merges the pull request, and merges its merge commit into develop. These are two writes. If the
+# second one fails, a conflict included, the base has the release, and the next run merges only
+# into develop. When another commit
 # reached the base before that run, the next run merges the pull request's merge commit into
 # develop and builds from it.
 #

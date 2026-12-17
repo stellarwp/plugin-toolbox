@@ -1,7 +1,10 @@
 # release-merge
 
 Merges a release through the GitHub API: the release branch into the base branch, then the base
-branch back into develop. If either merge conflicts, the base and develop stay as they were.
+branch back into develop. The action tries both merges first. If either one conflicts there, the
+base and develop stay as they were. With a pull request, the merge into develop can still
+conflict after the pull request is merged, and the base then has the release. See
+[A conflict when the release has a pull request](#a-conflict-when-the-release-has-a-pull-request).
 
 For a release with no pull request, the base and develop both get their merge in one run, or
 neither does.
@@ -187,6 +190,13 @@ request as ready for review or close it.
 
 The repository has to allow merge commits, because the action asks for no other kind of merge.
 
+The action merges the pull request directly, and cannot add it to a merge queue. A base whose rules
+require a merge queue refuses that merge, and the step fails with GitHub's answer. For such a base,
+add the pull request to the merge queue with merge commits as the merge method. Once the queue
+merges it, run the step again: the base then contains the release branch, and the step goes on as
+[Running it again](#running-it-again) describes. A queue that squashes or rebases leaves no merge
+commit of the release branch on the base, and the step cannot go on from that.
+
 ### The `pr` input
 
 Without `pr`, the action looks for the pull request by the release branch. That fits a run that
@@ -356,7 +366,10 @@ A run that is started on the base branch and passes `pr` needs no restore.
 ## When a merge conflicts
 
 GitHub refuses the merge. The step fails, and its message names the branch that could not receive
-the merge: the base or develop. Neither the base nor develop changes, whichever merge conflicted.
+the merge: the base or develop. When the conflict is in the merges that the action tries first,
+neither the base nor develop changes, whichever merge conflicted. The one exception is a conflict
+on develop after the merge of a pull request: the base then has the release. See
+[A conflict when the release has a pull request](#a-conflict-when-the-release-has-a-pull-request).
 
 The rest of this section, down to the next heading, is for a release with no pull request. To
 resolve the conflict, merge the release by hand, in this order:

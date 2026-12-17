@@ -1281,9 +1281,11 @@ async function moveBranches({
  * With an open pull request from the release branch into the base, the base receives the release
  * through the merge of that pull request, and GitHub applies the rules of the base to it. The
  * merge of a pull request and the move of develop are two writes. Both merges are tried on the
- * temporary branches first, so a conflict still stops the run before any branch changes. If the
- * second write fails for another reason, the next run finds the release on the base and merges
- * only into develop. When another commit reached the base before that run, develop receives the
+ * temporary branches first, so a conflict in that trial stops the run before any branch changes.
+ * The merge into develop is made again after the pull request is merged, on its merge commit. If
+ * the base received a commit in between, that merge can still conflict, and the base then has the
+ * release. If the second write fails, for that reason or another, the next run finds the release
+ * on the base and merges only into develop. When another commit reached the base before that run, develop receives the
  * merge commit of the pull request, which findPullMerge finds and checks.
  *
  * The `pr` input names the pull request, for a run that is not started on the release branch.

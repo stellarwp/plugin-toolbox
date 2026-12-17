@@ -72,10 +72,11 @@ jobs:
             exit 1
           fi
 
-      # The merges go through the GitHub API: no checkout is needed before this step. A conflict in
-      # either merge leaves the base and develop as they were. When the release branch has an open
-      # pull request into the base, the step merges that pull request, so a base that only accepts
-      # pull requests receives the release too.
+      # The merges go through the GitHub API: no checkout is needed before this step. The step tries
+      # both merges first, and a conflict there leaves the base and develop as they were. When the
+      # release branch has an open pull request into the base, the step merges that pull request,
+      # so a base that only accepts pull requests receives the release too. A conflict on develop
+      # after that merge leaves the release on the base, and the step's message says so.
       - uses: stellarwp/plugin-toolbox/.github/actions/release-merge@v1
         id: merge
         with:
