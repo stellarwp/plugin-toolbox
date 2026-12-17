@@ -666,7 +666,8 @@ to the action:
 - If a ruleset requires a pull request on develop, pass `develop-branch: ''`, and bring the
   release into develop with a pull request from the base after the release. With a pull request
   for the release, the action reads the rulesets of develop too. If one of them requires a pull
-  request, the step fails before any branch changes.
+  request, or the rulesets cannot be read, the step fails before any branch changes. Run the step
+  again when the read failed.
 - The action reads the rulesets, and not the branch protection rules. If a branch protection rule
   makes the base accept only pull requests and the release has none, GitHub refuses the update of
   stage 5. The message of the step then says to open the pull request.

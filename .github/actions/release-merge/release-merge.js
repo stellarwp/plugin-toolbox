@@ -599,25 +599,31 @@ async function findPullMerge({ github, owner, repo, branch, base, branchSha, bas
  *
  * The rules endpoint lists what the rulesets apply to the branch, whoever asks: it does not say
  * whether the token's actor is on a bypass list. It does not list the branch protection rules
- * either. When the rules cannot be read, the answer is no, and the step goes on: if the branch
- * does require a pull request, GitHub refuses the update that would move it.
+ * either.
  *
- * @param {object} options
- * @param {object} options.github The Octokit github-script supplies.
- * @param {string} options.owner  The repository owner.
- * @param {string} options.repo   The repository name.
- * @param {string} options.branch The branch: the base, or develop.
+ * When the rules cannot be read, the caller decides. Without a pull request, the answer is no, and
+ * the step goes on: if the branch does require a pull request, GitHub refuses the update that would
+ * move it, and that update moves both branches or neither. With a pull request, the merge of the
+ * pull request comes before the move of develop and cannot be taken back, so the step stops.
+ *
+ * @param {object}   options
+ * @param {object}   options.github         The Octokit github-script supplies.
+ * @param {string}   options.owner          The repository owner.
+ * @param {string}   options.repo           The repository name.
+ * @param {string}   options.branch         The branch: the base, or develop.
+ * @param {Function} options.whenUnreadable Given the error of a failed read, the answer, or a throw.
  *
  * @returns {Promise<boolean>} True when a rule of type `pull_request` applies to the branch.
  */
-async function branchRequiresPull({ github, owner, repo, branch }) {
+async function branchRequiresPull({ github, owner, repo, branch, whenUnreadable = () => false }) {
+  let rules
   try {
-    const { data } = await github.rest.repos.getBranchRules({ owner, repo, branch, per_page: 100 })
-
-    return data.some((rule) => rule.type === 'pull_request')
-  } catch {
-    return false
+    rules = (await github.rest.repos.getBranchRules({ owner, repo, branch, per_page: 100 })).data
+  } catch (error) {
+    return whenUnreadable(error)
   }
+
+  return rules.some((rule) => rule.type === 'pull_request')
 }
 
 /**
@@ -1303,8 +1309,19 @@ async function runMerge({ github, core, env }) {
 
     // The merge of the pull request cannot be taken back. If develop refused its merge after
     // that, every run would leave the release on the base and fail. So a develop that requires a
-    // pull request stops the step here.
-    if (develop !== null && (await branchRequiresPull({ github, owner, repo, branch: develop }))) {
+    // pull request stops the step here, and so do rules that cannot be read.
+    const developRulesUnread = (error) => {
+      throw new Error(
+        `Reading the rules of ${develop} failed (HTTP ${error?.status}): ${githubAnswer(error)}. The step merges ${base} into ` +
+          `${develop} after the merge of pull request #${openPull.number}, which cannot be taken back, so it does not merge the ` +
+          `pull request while it cannot tell whether ${develop} only takes changes through a pull request. ${nothingMerged} ` +
+          'Run this step again.'
+      )
+    }
+    if (
+      develop !== null &&
+      (await branchRequiresPull({ github, owner, repo, branch: develop, whenUnreadable: developRulesUnread }))
+    ) {
       throw new Error(
         `${develop} only takes changes through a pull request, so this step cannot merge ${base} back into ${develop}. ` +
           `Pass \`develop-branch: ''\` to this action, and bring the release into ${develop} with a pull request from ` +

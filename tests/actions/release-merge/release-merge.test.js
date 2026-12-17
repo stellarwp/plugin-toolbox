@@ -1773,6 +1773,32 @@ describe('release-merge', () => {
         assert.deepStrictEqual(written(requests), [])
       })
 
+      it('stops before any write when the rules of develop cannot be read', async (t) => {
+        // Without the rules, the step cannot tell whether develop would refuse its merge after the
+        // pull request is merged, which cannot be taken back.
+        for (const developRules of [
+          { status: 500, body: { message: 'Server Error' } },
+          { status: 403, body: { message: 'Resource not accessible by integration' } },
+        ]) {
+          const { github, requests } = await octokitFor(withPull({ developRules }))
+          const { core, outputs } = await coreWithOutputs(t)
+
+          await assert.rejects(runMerge({ github, core, env: mergeEnv() }), (error) => {
+            assert.strictEqual(
+              error.message,
+              `Reading the rules of develop failed (HTTP ${developRules.status}): ${developRules.body.message}. The step merges main ` +
+                'into develop after the merge of pull request #42, which cannot be taken back, so it does not merge the pull ' +
+                'request while it cannot tell whether develop only takes changes through a pull request. ' +
+                'Nothing was merged: main and develop are as they were. Run this step again.'
+            )
+
+            return true
+          })
+          assert.deepStrictEqual(written(requests), [], String(developRules.status))
+          assert.deepStrictEqual(outputs(), {}, String(developRules.status))
+        }
+      })
+
       it('goes on when the pull request merge got no answer and the pull request turns out to be merged', async (t) => {
         const { github, requests } = await octokitFor(
           withPull({
