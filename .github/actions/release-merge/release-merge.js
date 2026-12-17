@@ -132,7 +132,7 @@ function readPullNumber(pr) {
 
   if (!PULL_NUMBER_PATTERN.test(trimmed)) {
     throw new Error(
-      `pr '${trimmed}' is not a pull request number. Pass the number alone, such as 123, or leave pr empty. ` +
+      `pr '${trimmed}' is not a pull request number. Leave pr empty, or pass the number alone, such as 123. ` +
         'Nothing was merged.'
     )
   }
@@ -246,15 +246,15 @@ async function readBranchTip({ github, owner, repo, branch }) {
  * @param {string} options.owner   The repository owner.
  * @param {string} options.repo    The repository name.
  * @param {string} options.where   Where the file is read, for the message, e.g. `on release/M26.test`.
- * @param {string} options.ref     The commit to read at: the branch's tip as it was read, so every
- *                                 read sees the same commit whatever is pushed to the branch
- *                                 meanwhile, or a merge commit.
+ * @param {string} options.ref     The commit to read at: the branch's tip as it was read, or a
+ *                                 merge commit. It is a hash, so every read sees the same commit
+ *                                 whatever is pushed to the branch meanwhile.
  * @param {string} options.file    The path in the repository.
  * @param {string} options.closing The sentence that closes the error message.
  *
  * @throws {Error} When the read fails for any reason but 404.
  *
- * @returns {Promise<string|null>} The contents, or null when the branch has no such file (or the
+ * @returns {Promise<string|null>} The contents, or null when the commit has no such file (or the
  *          path is a directory).
  */
 async function fileAt({ github, owner, repo, where, ref, file, closing }) {
@@ -279,10 +279,10 @@ async function fileAt({ github, owner, repo, where, ref, file, closing }) {
 /**
  * Checks that a commit holds the version to release in every file its .puprc lists under
  * paths.versions. The tag and the title of the release come from `version`, so a commit that holds
- * another one would publish the code under the wrong version.
+ * another version would publish the code under the wrong version.
  *
- * The step checks the release branch first, then the commit it builds: a merge can take a version
- * line from the base, when the base changed it after the branch was prepared.
+ * The step checks the release branch first, then the commit that it builds. A merge can take a
+ * version line from the base when the base changed that line after the branch was prepared.
  *
  * @param {object} options
  * @param {object} options.github  The Octokit github-script supplies.
@@ -294,8 +294,8 @@ async function fileAt({ github, owner, repo, where, ref, file, closing }) {
  *                                 differs, e.g. `release/M26.test`.
  * @param {string} options.where   Where a file is read, for the other messages, e.g.
  *                                 `on release/M26.test`.
- * @param {Function} options.advice Given the version found, the rest of the sentence that says
- *                                 what differs, and what to do about it.
+ * @param {Function} options.advice Given the version found, the sentences after the one that
+ *                                 names it: why the version differs, and what to do about it.
  * @param {string} options.closing The sentence that closes every message.
  *
  * @throws {Error} When the commit has no usable .puprc, a version file holds no version, or any of
@@ -332,7 +332,7 @@ async function assertCommitHoldsVersion({ github, owner, repo, ref, version, sub
 
 /**
  * Checks that the version to release is the one the release branch holds, in every file .puprc lists
- * under paths.versions: a value other than what release-prep wrote into the branch would publish
+ * under paths.versions. A value other than what release-prep wrote into the branch would publish
  * the code under the wrong version.
  *
  * @param {object} options
@@ -466,8 +466,8 @@ async function readPull({ github, owner, repo, number, branch, base }) {
   if (pull.base.ref !== base) {
     throw new Error(`Pull request #${number} targets ${pull.base.ref}, not ${base}, the base branch of this step. Nothing was merged.`)
   }
-  // A fork's branch can have the name of the release branch. Only a branch of this repository is
-  // what the release was prepared on.
+  // A fork's branch can have the name of the release branch. The release was prepared on a branch
+  // of this repository.
   if (pull.head.repo?.full_name !== `${owner}/${repo}`) {
     const from = pull.head.repo?.full_name ?? 'a repository that no longer exists'
     throw new Error(`Pull request #${number} comes from ${from}, not from a branch of ${owner}/${repo}. Nothing was merged.`)
@@ -496,8 +496,8 @@ async function readPull({ github, owner, repo, number, branch, base }) {
  * is read page by page until that pull request is found.
  *
  * A token that may not list pull requests gets a 403 or a 404 in a private repository. The step
- * then warns and goes on as it did before it looked for pull requests, so a caller whose job only
- * has `contents: write` keeps working where the base takes a merge without a pull request.
+ * then warns and goes on as for a release with no pull request. So a caller whose job only has
+ * `contents: write` keeps working where the base takes a merge without a pull request.
  *
  * @param {object} options
  * @param {object} options.github        The Octokit github-script supplies.
@@ -556,11 +556,11 @@ async function findOpenPull({ github, core, owner, repo, branch, base, nothingMe
  * another pull request can reach the base before the next run. The base's tip is then not the
  * commit that merged the release branch, but the merged pull request still names that commit.
  *
- * This is the search of a run without the `pr` input: runMerge reads the merge commit of the pull
- * request that the input names itself. The pull request is a merged one among the closed pull
- * requests from the release branch into the base. It has to come from a branch of this repository
- * and be at the release branch's tip that runMerge read. The list is read page by page, and each
- * pull request that fits is checked until one passes.
+ * A run without the `pr` input uses this search. With the input, runMerge reads the merge commit
+ * from the pull request that the input names. The pull request here is a merged one among the
+ * closed pull requests from the release branch into the base. It has to come from a branch of
+ * this repository and be at the release branch's tip that runMerge read. The list is read page by
+ * page, and each pull request that fits is checked until one passes.
  *
  * The commit is used only when it merged the release branch, so its second parent is the release
  * branch's tip, and when the base contains it.
@@ -638,14 +638,14 @@ async function findPullMerge({ github, owner, repo, branch, base, branchSha, bas
 /**
  * Whether a ruleset requires a pull request for changes to a branch.
  *
- * The rules endpoint lists what the rulesets apply to the branch, whoever asks: it does not say
- * whether the token's actor is on a bypass list. It does not list the branch protection rules
- * either.
+ * The rules endpoint lists the rules that the rulesets apply to the branch, the same for every
+ * token. It does not say whether the token's actor is on a bypass list. It does not list the
+ * branch protection rules either.
  *
  * When the rules cannot be read, the caller decides. Without a pull request, the answer is no, and
- * the step goes on: if the branch does require a pull request, GitHub refuses the update that would
- * move it, and that update moves both branches or neither. With a pull request, the merge of the
- * pull request comes before the move of develop and cannot be taken back, so the step stops.
+ * the step goes on. If the branch does require a pull request, GitHub refuses the update that
+ * would move it, and that update moves both branches or neither. With a pull request, the merge of
+ * the pull request comes before the move of develop and cannot be taken back, so the step stops.
  *
  * @param {object}   options
  * @param {object}   options.github         The Octokit github-script supplies.
@@ -693,7 +693,7 @@ function githubAnswer(error) {
 }
 
 /**
- * Merges the release's pull request, with a merge commit, while the pull request is still at the
+ * Merges the release's pull request with a merge commit, while the pull request is still at the
  * commit that was checked.
  *
  * GitHub applies the rules of the base to the pull request, so the approval and the required
@@ -735,8 +735,8 @@ async function mergePull({ github, core, owner, repo, pull, sha, base, nothingMe
         now = (await github.rest.pulls.get({ owner, repo, pull_number: pull.number })).data
       } catch {
         throw new Error(
-          `The merge of pull request #${pull.number} failed (${reason}), and whether GitHub merged the pull request ` +
-            `could not be confirmed. Check the pull request (${pull.html_url}) before running this step again.`
+          `The merge of pull request #${pull.number} failed (${reason}), and this step could not confirm whether GitHub ` +
+            `merged the pull request. Check the pull request (${pull.html_url}) before running this step again.`
         )
       }
 
@@ -802,12 +802,17 @@ async function mergePull({ github, core, owner, repo, pull, sha, base, nothingMe
  *
  * The merge endpoint merges into the base that the pull request has when the request arrives, and
  * its `sha` parameter only holds for that request. So three things can differ from what the step
- * read: someone changed the base of the pull request, someone pushed to the release branch and
- * merged the pull request after a request that got no answer, or someone reset the base, before or
- * after the merge. The checks run after GitHub applied the merge, which the step cannot take back,
- * so they stop the step before the next write and say what happened.
+ * read:
  *
- * The base may have received a commit since the trial merges: GitHub then merges on that commit.
+ * - Someone changed the base of the pull request.
+ * - Someone pushed to the release branch and merged the pull request after a request that got no
+ *   answer.
+ * - Someone reset the base, before or after the merge.
+ *
+ * The checks run after GitHub applied the merge, and the step cannot take that merge back. So the
+ * checks stop the step before the next write and say what happened.
+ *
+ * The base may have received a commit since the trial merges. GitHub then merges on that commit.
  * So the first parent of the merge commit has to be the tip that the merges were tried on, or
  * descend from it. And the base has to contain the merge commit still, because develop receives it
  * and the release is built from it.
@@ -848,7 +853,7 @@ async function confirmPullMerge({ github, owner, repo, pull, sha, branch, branch
   if (now.base?.ref !== base) {
     const into = now.base?.ref
     throw new Error(
-      `GitHub merged pull request #${pull.number} into ${into}, not into ${base}: the base of the pull request was changed while ` +
+      `GitHub merged pull request #${pull.number} into ${into}, not into ${base}. The base of the pull request was changed while ` +
         `this step was running. ${into} has the release as ${shortSha(sha)}, and ` +
         `${develop === null ? `${base} is as it was` : `${base} and ${develop} are as they were`}. Check ${into} and the pull ` +
         `request (${pull.html_url}) before you release.`
@@ -867,9 +872,9 @@ async function confirmPullMerge({ github, owner, repo, pull, sha, branch, branch
   if (head !== branchSha) {
     throw new Error(
       `${merged}, which merged ${head === undefined ? 'no second commit' : shortSha(head)}, not ${shortSha(branchSha)}, the ` +
-        `commit that this step checked: ${branch} received a commit, and the pull request was merged at it, while this step ` +
-        `was running. ${baseHasIt} Check the pull request (${pull.html_url}), and finish the release by hand or release ` +
-        'another version.'
+        `commit that this step checked. ${branch} received a commit while this step was running, and the pull request was ` +
+        `merged at that commit. ${baseHasIt} Check the pull request (${pull.html_url}), and finish the release by hand or ` +
+        'release another version.'
     )
   }
 
@@ -886,7 +891,7 @@ async function confirmPullMerge({ github, owner, repo, pull, sha, branch, branch
   if (!onTried) {
     throw new Error(
       `${merged} on ${madeOn === undefined ? 'a commit that GitHub does not name' : shortSha(madeOn)}, which does not contain ` +
-        `${shortSha(baseTip)}, the commit of ${base} that the merges were tried on: ${base} was reset while this step was ` +
+        `${shortSha(baseTip)}, the commit of ${base} that the merges were tried on. ${base} was reset while this step was ` +
         `running. ${baseHasIt} Check ${base} and the pull request (${pull.html_url}), and finish the release by hand or release ` +
         'another version.'
     )
@@ -910,8 +915,9 @@ async function confirmPullMerge({ github, owner, repo, pull, sha, branch, branch
   }
   if (!onBase) {
     throw new Error(
-      `${merged}, but ${base}, now at ${shortSha(baseNow)}, does not contain it: ${base} was reset after the merge.${developState} ` +
-        `Check ${base} and the pull request (${pull.html_url}), and finish the release by hand or release another version.`
+      `${merged}, but ${base} is now at ${shortSha(baseNow)} and does not contain it. ${base} was reset after the ` +
+        `merge.${developState} Check ${base} and the pull request (${pull.html_url}), and finish the release by hand or ` +
+        'release another version.'
     )
   }
 }
@@ -1196,13 +1202,13 @@ async function readBranchStates({ github, owner, repo, moves }) {
  *                                         develop were not written.
  * @param {string}   options.unchanged     The short form of that sentence. After the merge of a
  *                                         pull request, both say what the base holds instead.
- * @param {string}   options.baseState     What the base holds, after the merge of a pull request,
- *                                         for the message that otherwise only names the branches
- *                                         of the update.
+ * @param {string}   options.baseState     What the base holds after the merge of a pull request.
+ *                                         It goes into the message that otherwise only names the
+ *                                         branches of the update.
  * @param {Function} options.whenPullRequired Given GitHub's answer, what to do when that answer
- *                                         names a pull request: a branch only takes changes
- *                                         through one, by a protection that the action did not
- *                                         see in the rulesets.
+ *                                         names a pull request. A branch then only takes changes
+ *                                         through a pull request, under a rule that the action did
+ *                                         not find in the rulesets.
  *
  * @throws {Error} When the repository cannot be read, a branch received a commit while the merges
  *                 were being made, GitHub does not move the branches, or the update failed and what
@@ -1324,8 +1330,8 @@ async function moveBranches({
  * temporary branches first, so a conflict in that trial stops the run before any branch changes.
  * The merge into develop is made again after the pull request is merged, on its merge commit. If
  * the base received a commit in between, that merge can still conflict, and the base then has the
- * release. If the second write fails, for that reason or another, the next run finds the release
- * on the base and merges only into develop. When another commit reached the base before that run,
+ * release. Whatever makes the second write fail, the next run finds the release on the base and
+ * merges only into develop. When another commit reached the base before that run,
  * develop receives the merge commit of the pull request, which findPullMerge finds and checks.
  *
  * The `pr` input names the pull request, for a run that is not started on the release branch.
@@ -1371,7 +1377,7 @@ async function runMerge({ github, core, env }) {
   // named like the branch could also change what a read by name returns.
   //
   // With the `pr` input, that commit is the pull request's, and the release branch is never read
-  // by name: on a retry after the merge, the repository may have deleted the branch.
+  // by name, because on a retry after the merge the repository may have deleted the branch.
   let pull = pullNumber === null ? null : await readPull({ github, owner, repo, number: pullNumber, branch, base })
   const branchSha = pull === null ? await readBranchTip({ github, owner, repo, branch }) : pull.head.sha
   if (head !== null && head !== branchSha && pull !== null) {
@@ -1379,7 +1385,7 @@ async function runMerge({ github, core, env }) {
     // request's, so the message does not say that the release branch moved.
     throw new Error(
       `Pull request #${pull.number} is at ${shortSha(branchSha)}, not at ${shortSha(head)}, the commit that head names. ` +
-        'In a run started on the base branch, github.sha is a commit of the base: leave head empty there, or pass the ' +
+        'In a run started on the base branch, github.sha is a commit of the base. Leave head empty there, or pass the ' +
         'commit of the pull request that was reviewed. Nothing was merged.'
     )
   }
@@ -1418,20 +1424,21 @@ async function runMerge({ github, core, env }) {
   // on, a failure message closes with this sentence when the base and develop are where they were.
   const nothingMerged = `Nothing was merged: ${develop === null ? `${base} is as it was` : `${base} and ${develop} are as they were`}.`
 
-  // If the base already holds the release, there is nothing to merge into it: a retry after a late
-  // failure, or a pull request that someone merged by hand. No pull request is looked for then.
+  // If the base already holds the release, there is nothing to merge into it. That happens on a
+  // retry after a late failure, and after someone merged the pull request by hand. The step then
+  // looks for no open pull request.
   const baseHolds = await commitContainsBranch({ github, owner, repo, branch, ref: branchSha, sha: baseTip })
   if (pull !== null && pull.merged && !baseHolds) {
     throw new Error(
-      `Pull request #${pull.number} is merged, but ${base}, at ${shortSha(baseTip)}, does not contain its commit ` +
+      `Pull request #${pull.number} is merged, but ${base} is at ${shortSha(baseTip)} and does not contain its commit ` +
         `${shortSha(branchSha)}. The pull request was squashed or rebased, or ${base} was reset since. This step only goes ` +
         `on from a merge commit, so finish the release by hand or release another version. ${nothingMerged}`
     )
   }
 
-  // Whether the release has a pull request decides how the base receives it, not the rules of the
-  // base: the older branch protection is not in the rules endpoint, and a repository without a
-  // rule can review its release on a pull request too.
+  // Whether the release has a pull request decides how the base receives it. The rules of the base
+  // do not decide it, because the older branch protection is not in the rules endpoint, and a
+  // repository without a rule can review its release on a pull request too.
   let pullsRefused = null
   if (!baseHolds && pullNumber === null) {
     const found = await findOpenPull({ github, core, owner, repo, branch, base, nothingMerged })
@@ -1441,25 +1448,26 @@ async function runMerge({ github, core, env }) {
     if (pull !== null && pull.head.sha !== branchSha) {
       throw new Error(
         `Pull request #${pull.number} (${pull.html_url}) is at ${shortSha(pull.head.sha)}, not at ${shortSha(branchSha)}, ` +
-          `the commit that ${branch} was read at: the branch received a commit while this step was running. Start the ` +
+          `the commit that ${branch} was read at. The branch received a commit while this step was running. Start the ` +
           `deploy again on the branch as it is now. ${nothingMerged}`
       )
     }
 
-    // Without a pull request, a base that requires one refuses the update at the end. The step
-    // stops here instead, before it creates a temporary branch, and says what to do.
+    // Without a pull request, a base that requires one refuses the update at the end. So the step
+    // stops here and says what to do, before it creates a temporary branch.
     if (pull === null && (await branchRequiresPull({ github, owner, repo, branch: base }))) {
       if (pullsRefused !== null) {
         throw new Error(
           `${base} only takes changes through a pull request, and this step could not list the pull requests of ` +
-            `${owner}/${repo} (HTTP ${pullsRefused}). Give the job \`pull-requests: read\`, then run this step again: ` +
-            `the step merges the pull request of ${branch}. ${nothingMerged}`
+            `${owner}/${repo} (HTTP ${pullsRefused}). Give the job \`pull-requests: read\`, then run this step again. ` +
+            `On that run, this step merges the pull request of ${branch}. ${nothingMerged}`
         )
       }
 
       throw new Error(
         `${base} only takes changes through a pull request, and ${branch} has no open pull request into ${base}. ` +
-          `Open that pull request and have it approved, then run this step again: the step merges the pull request. ${nothingMerged}`
+          `Open that pull request and have it approved, then run this step again. On that run, this step merges the pull ` +
+            `request. ${nothingMerged}`
       )
     }
   }
@@ -1482,10 +1490,10 @@ async function runMerge({ github, core, env }) {
     // pull request stops the step here, and so do rules that cannot be read.
     const developRulesUnread = (error) => {
       throw new Error(
-        `Reading the rules of ${develop} failed (HTTP ${error?.status}): ${githubAnswer(error)}. The step merges ${base} into ` +
-          `${develop} after the merge of pull request #${openPull.number}, which cannot be taken back, so it does not merge the ` +
-          `pull request while it cannot tell whether ${develop} only takes changes through a pull request. ${nothingMerged} ` +
-          'Run this step again.'
+        `Reading the rules of ${develop} failed (HTTP ${error?.status}): ${githubAnswer(error)}. The merge of pull request ` +
+          `#${openPull.number} cannot be taken back, and the step merges ${base} into ${develop} after it. So the step does not ` +
+          `merge the pull request while it cannot tell whether ${develop} only takes changes through a pull request. ` +
+          `${nothingMerged} Run this step again.`
       )
     }
     if (
@@ -1520,7 +1528,7 @@ async function runMerge({ github, core, env }) {
   // With a pull request, the base may only take the release through it, so a conflict with the
   // base is resolved on the release branch, as on any pull request. A conflict with develop is
   // resolved on develop alone. The trial merge brings the base and the release branch into
-  // develop, and the conflict can come from either one, so both are merged into develop by hand.
+  // develop, and the conflict can come from either one. So both are merged into develop by hand.
   // Develop then holds every line that the trial merge brings, and the merge into it is clean.
   const howToResolveOnPull = (into) =>
     into === base
@@ -1528,8 +1536,8 @@ async function runMerge({ github, core, env }) {
         `(${openPull.html_url}) can be merged. Then start the deploy again${pullNumber === null ? ` on ${branch}` : ''}.`
       : `Merge ${base} into ${develop} by hand, then ${branch} into ${develop}, resolve the conflict and push ${develop}. ` +
         'Then run this step again.'
-  // What to do when GitHub refuses the update because a branch only takes pull requests, by a
-  // protection that the rulesets did not show. GitHub's answer names the branch.
+  // What to do when GitHub refuses the update because a branch only takes pull requests, under a
+  // rule that the step did not find in the rulesets. GitHub's answer names the branch.
   const whenPullRequired = (reason) => {
     if (develop !== null && reason.includes(`refs/heads/${develop}'`)) {
       return (
@@ -1546,8 +1554,8 @@ async function runMerge({ github, core, env }) {
     }
 
     return (
-      `Open a pull request from ${branch} into ${base} and have it approved, then run this step again: ` +
-      'the step merges the pull request.'
+      `Open a pull request from ${branch} into ${base} and have it approved, then run this step again. ` +
+      'On that run, this step merges the pull request.'
     )
   }
   const tempPrefix = `release-merge/${env.GITHUB_RUN_ID}-${env.GITHUB_RUN_ATTEMPT}`
@@ -1620,7 +1628,7 @@ async function runMerge({ github, core, env }) {
     mergedBase = baseMerge.merged
     // The merge takes a version line from the base when the base changed it after the branch was
     // prepared and the branch did not. That commit is what the release is built from without a pull
-    // request, and what GitHub's merge of a pull request starts from.
+    // request. With a pull request, GitHub makes the same merge when the base has not moved since.
     if (mergedBase) {
       await assertCommitHoldsVersion({
         github,
@@ -1631,7 +1639,7 @@ async function runMerge({ github, core, env }) {
         subject: `The merge of ${branch} into ${base}`,
         where: `in the merge of ${branch} into ${base}`,
         advice: () =>
-          `: ${base} changed the version after ${branch} was prepared, and the merge takes its value. Merge ${base} into ` +
+          `. ${base} changed the version after ${branch} was prepared, and the merge takes its value. Merge ${base} into ` +
           `${branch}, prepare the version ${version} again, then start the deploy again.`,
         closing: nothingMerged,
       })
@@ -1673,16 +1681,16 @@ async function runMerge({ github, core, env }) {
           recorded === baseTip || (await commitContainsBranch({ github, owner, repo, branch: label, ref: recorded, sha: baseTip }))
         if (!contained) {
           throw new Error(
-            `Pull request #${pull.number} merged ${branch} as ${shortSha(recorded)}, and ${base}, at ${shortSha(baseTip)}, does not ` +
-              `contain that commit: ${base} was reset or rewritten since. This step only goes on from the pull request's merge ` +
-              `commit, so finish the release by hand or release another version. ${nothingMerged}`
+            `Pull request #${pull.number} merged ${branch} as ${shortSha(recorded)}, and ${base} is at ${shortSha(baseTip)} ` +
+              `and does not contain that commit. ${base} was reset or rewritten since. This step only goes on from the pull ` +
+              `request's merge commit, so finish the release by hand or release another version. ${nothingMerged}`
           )
         }
 
         baseSha = recorded
         if (recorded !== baseTip) {
           core.info(
-            `${base} has moved on since pull request #${pull.number} was merged: ${version} builds at ${recorded}, ` +
+            `${base} has moved on since pull request #${pull.number} was merged. ${version} builds at ${recorded}, ` +
               `the commit that merged ${branch} into ${base}.`
           )
         }
@@ -1690,8 +1698,8 @@ async function runMerge({ github, core, env }) {
         baseTip !== branchSha &&
         !(await commitMergesBranch({ github, owner, repo, branch, ref: branchSha, sha: baseTip }))
       ) {
-        // A pull request that the `pr` input names, and whose merge commit was not recognized above,
-        // leaves no other commit to look for.
+        // With the `pr` input, the merge commit of that pull request was checked above, and there is
+        // no other commit to look for.
         const pullMerge =
           pull === null ? await findPullMerge({ github, owner, repo, branch, base, branchSha, baseTip, nothingMerged }) : null
         if (pullMerge === null) {
@@ -1705,7 +1713,7 @@ async function runMerge({ github, core, env }) {
 
         baseSha = pullMerge.sha
         core.info(
-          `${base} has moved on since pull request #${pullMerge.number} was merged: ${version} builds at ${pullMerge.sha}, ` +
+          `${base} has moved on since pull request #${pullMerge.number} was merged. ${version} builds at ${pullMerge.sha}, ` +
             `the commit that merged ${branch} into ${base}.`
         )
       }
@@ -1722,7 +1730,7 @@ async function runMerge({ github, core, env }) {
           subject: `${shortSha(baseSha)}, the commit that merged ${branch} into ${base},`,
           where: `at ${shortSha(baseSha)}`,
           advice: (found) =>
-            `: a build from it would publish ${found} under ${version}. Finish the release by hand, or release another version.`,
+            `. A build from it would publish ${found} under ${version}. Finish the release by hand, or release another version.`,
           closing: nothingMerged,
         })
       }
@@ -1787,10 +1795,10 @@ async function runMerge({ github, core, env }) {
         version,
         subject: `The merge of pull request #${openPull.number} (${shortSha(baseSha)})`,
         where: `in the merge of pull request #${openPull.number}`,
-        advice: () => `: ${base} received a commit that changed the version after the merges were tried.`,
+        advice: () => `. ${base} received a commit that changed the version after the merges were tried.`,
         closing:
           `${develop === null ? `${merged}.` : `${merged}, and ${develop} was not changed.`} The release cannot go on from that ` +
-          'commit: finish it by hand, or release another version.',
+          'commit. Finish it by hand, or release another version.',
       })
       core.info(`${base} received ${branch} through pull request #${openPull.number} (${openPull.html_url}).`)
 
@@ -1799,9 +1807,9 @@ async function runMerge({ github, core, env }) {
       // "Nothing was merged". The next run finds the release on the base and merges only into develop.
       if (develop !== null) {
         const baseState = `${base} has the release, because pull request #${openPull.number} was merged`
-        // A run that found the pull request by the release branch is started on that branch, which
-        // a repository that deletes the branch of a merged pull request has just deleted. Every
-        // message from here on says so, because the next run needs the branch back.
+        // A run that found the pull request by the release branch was started on that branch. A
+        // repository that deletes the branch of a merged pull request has just deleted it, and the
+        // next run needs the branch back. So every message from here on says to restore it.
         const restore =
           pullNumber === null
             ? ` If GitHub deleted ${branch} when the pull request was merged, restore the branch on the pull request before the next run.`
@@ -1816,8 +1824,8 @@ async function runMerge({ github, core, env }) {
           holds: false,
           tempBranch: `${tempPrefix}-pr/${develop}`,
           resolve:
-            `Merge ${base} into ${develop} by hand, resolve the conflict and push ${develop}. Then run this step again: ` +
-            'it finds the merges done and goes on with the release.',
+            `Merge ${base} into ${develop} by hand, resolve the conflict and push ${develop}. Then run this step again. ` +
+            'It finds the merges done and goes on with the release.',
           closing: afterPull,
         })
         mergedDevelop = true

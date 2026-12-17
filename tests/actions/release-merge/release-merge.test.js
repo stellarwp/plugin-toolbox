@@ -1444,7 +1444,7 @@ describe('release-merge', () => {
       await assert.rejects(runMerge({ github, core, env: mergeEnv() }), (error) => {
         assert.strictEqual(
           error.message,
-          'The merge of release/M26.test into main holds 4.18.0 in plugin.php, not 4.17.0: main changed the version after ' +
+          'The merge of release/M26.test into main holds 4.18.0 in plugin.php, not 4.17.0. main changed the version after ' +
             'release/M26.test was prepared, and the merge takes its value. Merge main into release/M26.test, prepare the ' +
             'version 4.17.0 again, then start the deploy again. Nothing was merged: main and develop are as they were.'
         )
@@ -1473,7 +1473,7 @@ describe('release-merge', () => {
       await assert.rejects(runMerge({ github, core, env: mergeEnv() }), (error) => {
         assert.strictEqual(
           error.message,
-          'ddddddd, the commit that merged release/M26.test into main, holds 4.18.0 in plugin.php, not 4.17.0: a build from it ' +
+          'ddddddd, the commit that merged release/M26.test into main, holds 4.18.0 in plugin.php, not 4.17.0. A build from it ' +
             'would publish 4.18.0 under 4.17.0. Finish the release by hand, or release another version. ' +
             'Nothing was merged: main and develop are as they were.'
         )
@@ -1901,9 +1901,9 @@ describe('release-merge', () => {
           await assert.rejects(runMerge({ github, core, env: mergeEnv() }), (error) => {
             assert.strictEqual(
               error.message,
-              `Reading the rules of develop failed (HTTP ${developRules.status}): ${developRules.body.message}. The step merges main ` +
-                'into develop after the merge of pull request #42, which cannot be taken back, so it does not merge the pull ' +
-                'request while it cannot tell whether develop only takes changes through a pull request. ' +
+              `Reading the rules of develop failed (HTTP ${developRules.status}): ${developRules.body.message}. The merge of pull ` +
+                'request #42 cannot be taken back, and the step merges main into develop after it. So the step does not merge the ' +
+                'pull request while it cannot tell whether develop only takes changes through a pull request. ' +
                 'Nothing was merged: main and develop are as they were. Run this step again.'
             )
 
@@ -1966,8 +1966,8 @@ describe('release-merge', () => {
         await assert.rejects(runMerge({ github, core, env: mergeEnv() }), (error) => {
           assert.strictEqual(
             error.message,
-            'The merge of pull request #42 failed (HTTP 502: Server Error), and whether GitHub merged the pull request could not be ' +
-              'confirmed. Check the pull request (https://github.com/stellarwp/plugin/pull/42) before running this step again.'
+            'The merge of pull request #42 failed (HTTP 502: Server Error), and this step could not confirm whether GitHub merged ' +
+              'the pull request. Check the pull request (https://github.com/stellarwp/plugin/pull/42) before running this step again.'
           )
 
           return true
@@ -1997,7 +1997,7 @@ describe('release-merge', () => {
           await assert.rejects(runMerge({ github, core, env: mergeEnv() }), (error) => {
             assert.strictEqual(
               error.message,
-              'GitHub merged pull request #42 into staging, not into main: the base of the pull request was changed while this ' +
+              'GitHub merged pull request #42 into staging, not into main. The base of the pull request was changed while this ' +
                 'step was running. staging has the release as 2222222, and main and develop are as they were. Check staging and ' +
                 'the pull request (https://github.com/stellarwp/plugin/pull/42) before you release.'
             )
@@ -2027,9 +2027,9 @@ describe('release-merge', () => {
           await assert.rejects(runMerge({ github, core, env: mergeEnv() }), (error) => {
             assert.strictEqual(
               error.message,
-              'GitHub merged pull request #42 as 6666666, which merged 9999999, not aaaaaaa, the commit that this step checked: ' +
-                'release/M26.test received a commit, and the pull request was merged at it, while this step was running. main has ' +
-                'that merge, and develop was not changed. Check the pull request (https://github.com/stellarwp/plugin/pull/42), ' +
+              'GitHub merged pull request #42 as 6666666, which merged 9999999, not aaaaaaa, the commit that this step checked. ' +
+                'release/M26.test received a commit while this step was running, and the pull request was merged at that commit. ' +
+                'main has that merge, and develop was not changed. Check the pull request (https://github.com/stellarwp/plugin/pull/42), ' +
                 'and finish the release by hand or release another version.'
             )
 
@@ -2054,7 +2054,7 @@ describe('release-merge', () => {
             assert.strictEqual(
               error.message,
               'GitHub merged pull request #42 as 2222222 on 7777777, which does not contain bbbbbbb, the commit of main that the ' +
-                'merges were tried on: main was reset while this step was running. main has that merge, and develop was not ' +
+                'merges were tried on. main was reset while this step was running. main has that merge, and develop was not ' +
                 'changed. Check main and the pull request (https://github.com/stellarwp/plugin/pull/42), and finish the release ' +
                 'by hand or release another version.'
             )
@@ -2077,7 +2077,7 @@ describe('release-merge', () => {
           await assert.rejects(runMerge({ github, core, env: mergeEnv() }), (error) => {
             assert.strictEqual(
               error.message,
-              'GitHub merged pull request #42 as 2222222, but main, now at 4444444, does not contain it: main was reset after ' +
+              'GitHub merged pull request #42 as 2222222, but main is now at 4444444 and does not contain it. main was reset after ' +
                 'the merge. develop was not changed. Check main and the pull request (https://github.com/stellarwp/plugin/pull/42), ' +
                 'and finish the release by hand or release another version.'
             )
@@ -2149,7 +2149,7 @@ describe('release-merge', () => {
         const { github, requests } = await octokitFor(withPull({ extra: files({ 'plugin.php': 'Version: 4.18.0\n' }, MERGED.main) }))
         const { core } = await coreWithOutputs(t)
 
-        await assert.rejects(runMerge({ github, core, env: mergeEnv() }), /^Error: The merge of release\/M26\.test into main holds 4\.18\.0 in plugin\.php, not 4\.17\.0: .* Nothing was merged: main and develop are as they were\.$/)
+        await assert.rejects(runMerge({ github, core, env: mergeEnv() }), /^Error: The merge of release\/M26\.test into main holds 4\.18\.0 in plugin\.php, not 4\.17\.0\. .* Nothing was merged: main and develop are as they were\.$/)
         assert.ok(!written(requests).includes(`PUT ${API.pullMerge(PULL_NUMBER)}`), written(requests).join('\n'))
         assert.deepStrictEqual(movesAsked(requests), [])
       })
@@ -2163,9 +2163,9 @@ describe('release-merge', () => {
         await assert.rejects(runMerge({ github, core, env: mergeEnv() }), (error) => {
           assert.strictEqual(
             error.message,
-            'The merge of pull request #42 (2222222) holds 4.18.0 in plugin.php, not 4.17.0: main received a commit that changed ' +
+            'The merge of pull request #42 (2222222) holds 4.18.0 in plugin.php, not 4.17.0. main received a commit that changed ' +
               'the version after the merges were tried. main has the release, because pull request #42 was merged, and develop ' +
-              'was not changed. The release cannot go on from that commit: finish it by hand, or release another version.'
+              'was not changed. The release cannot go on from that commit. Finish it by hand, or release another version.'
           )
 
           return true
@@ -2242,7 +2242,7 @@ describe('release-merge', () => {
             assert.strictEqual(
               error.message,
               'Merging main into develop stopped on a conflict. Merge main into develop by hand, resolve the conflict and push develop. ' +
-                `Then run this step again: it finds the merges done and goes on with the release. ${BASE_HAS_IT} ${RESTORE}`
+                `Then run this step again. It finds the merges done and goes on with the release. ${BASE_HAS_IT} ${RESTORE}`
             )
 
             return true
@@ -2348,7 +2348,7 @@ describe('release-merge', () => {
           ])
           assert.deepStrictEqual(movesAsked(requests), [[{ name: 'refs/heads/develop', beforeOid: TIP.develop, afterOid: DEVELOP_AFTER_PULL }]])
           assert.strictEqual(outputs()['base-sha'], PULL_MERGED)
-          assert.match(logged(), /main has moved on since pull request #42 was merged: 4\.17\.0 builds at 2222222222222222222222222222222222222222, the commit that merged release\/M26\.test into main\./)
+          assert.match(logged(), /main has moved on since pull request #42 was merged\. 4\.17\.0 builds at 2222222222222222222222222222222222222222, the commit that merged release\/M26\.test into main\./)
           // The open pull requests are not looked for: main already has the release.
           assert.ok(!requested(requests).includes(`GET ${API.pulls()}`), requested(requests).join('\n'))
         })
@@ -2448,7 +2448,7 @@ describe('release-merge', () => {
           assert.strictEqual(
             error.message,
             'main only takes changes through a pull request, and release/M26.test has no open pull request into main. ' +
-              'Open that pull request and have it approved, then run this step again: the step merges the pull request. ' +
+              'Open that pull request and have it approved, then run this step again. On that run, this step merges the pull request. ' +
               'Nothing was merged: main and develop are as they were.'
           )
 
@@ -2538,7 +2538,7 @@ describe('release-merge', () => {
 
         await assert.rejects(
           runMerge({ github, core, env: mergeEnv() }),
-          /^Error: main only takes changes through a pull request, and this step could not list the pull requests of stellarwp\/plugin \(HTTP 403\)\. Give the job `pull-requests: read`, then run this step again: the step merges the pull request of release\/M26\.test\. Nothing was merged: main and develop are as they were\.$/
+          /^Error: main only takes changes through a pull request, and this step could not list the pull requests of stellarwp\/plugin \(HTTP 403\)\. Give the job `pull-requests: read`, then run this step again\. On that run, this step merges the pull request of release\/M26\.test\. Nothing was merged: main and develop are as they were\.$/
         )
         assert.deepStrictEqual(written(requests), [])
       })
@@ -2574,7 +2574,7 @@ describe('release-merge', () => {
 
         await assert.rejects(
           runMerge({ github, core, env: mergeEnv() }),
-          /^Error: GitHub did not move main and develop together: Branch 'refs\/heads\/main' is protected: Changes must be made through a pull request\. Nothing was merged: main and develop are as they were\. Open a pull request from release\/M26\.test into main and have it approved, then run this step again: the step merges the pull request\.$/
+          /^Error: GitHub did not move main and develop together: Branch 'refs\/heads\/main' is protected: Changes must be made through a pull request\. Nothing was merged: main and develop are as they were\. Open a pull request from release\/M26\.test into main and have it approved, then run this step again\. On that run, this step merges the pull request\.$/
         )
       })
     })
@@ -2660,7 +2660,7 @@ describe('release-merge', () => {
 
         await assert.rejects(
           runMerge({ github, core, env: mergeEnv({ INPUT_PR: '42', INPUT_HEAD: head }) }),
-          /^Error: Pull request #42 is at aaaaaaa, not at 9999999, the commit that head names\. In a run started on the base branch, github\.sha is a commit of the base: leave head empty there, or pass the commit of the pull request that was reviewed\. Nothing was merged\.$/
+          /^Error: Pull request #42 is at aaaaaaa, not at 9999999, the commit that head names\. In a run started on the base branch, github\.sha is a commit of the base\. Leave head empty there, or pass the commit of the pull request that was reviewed\. Nothing was merged\.$/
         )
         assert.deepStrictEqual(written(requests), [])
       })
@@ -2749,7 +2749,7 @@ describe('release-merge', () => {
         await assert.rejects(runMerge({ github, core, env: mergeEnv({ INPUT_PR: '42' }) }), (error) => {
           assert.strictEqual(
             error.message,
-            'Pull request #42 merged release/M26.test as 2222222, and main, at 5555555, does not contain that commit: main was ' +
+            'Pull request #42 merged release/M26.test as 2222222, and main is at 5555555 and does not contain that commit. main was ' +
               "reset or rewritten since. This step only goes on from the pull request's merge commit, so finish the release by " +
               'hand or release another version. Nothing was merged: main and develop are as they were.'
           )
@@ -2792,7 +2792,7 @@ describe('release-merge', () => {
 
         await assert.rejects(
           runMerge({ github, core, env: mergeEnv({ INPUT_PR: '42' }) }),
-/^Error: Pull request #42 is merged, but main, at bbbbbbb, does not contain its commit aaaaaaa\. The pull request was squashed or rebased, or main was reset since\. This step only goes on from a merge commit, so finish the release by hand or release another version\. Nothing was merged: main and develop are as they were\.$/
+/^Error: Pull request #42 is merged, but main is at bbbbbbb and does not contain its commit aaaaaaa\. The pull request was squashed or rebased, or main was reset since\. This step only goes on from a merge commit, so finish the release by hand or release another version\. Nothing was merged: main and develop are as they were\.$/
         )
         assert.deepStrictEqual(written(requests), [])
       })
@@ -2850,7 +2850,7 @@ describe('release-merge', () => {
 
           await assert.rejects(
             runMerge({ github, core, env: mergeEnv({ INPUT_PR: value }) }),
-            /is not a pull request number\. Pass the number alone, such as 123, or leave pr empty\. Nothing was merged\./,
+            /is not a pull request number\. Leave pr empty, or pass the number alone, such as 123\. Nothing was merged\./,
             value
           )
           assert.deepStrictEqual(requests, [], value)
