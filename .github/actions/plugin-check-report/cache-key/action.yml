@@ -1,0 +1,41 @@
+# Names the cache entry that holds one commit's Plugin Check results. A push saves under this name,
+# and a pull request looks its target commit up with it. The work is in plugin-check-report.js, one
+# folder up. See "Cached target branch results" in the README of plugin-check-report.
+name: Plugin Check cache key
+description: Names the cache entry of a commit's Plugin Check results. Empty when it cannot
+
+inputs:
+  commit:
+    description: 'The commit that was, or is being, checked.'
+    required: true
+  checks:
+    description: 'The excluded checks.'
+    required: false
+    default: ''
+  build:
+    description: 'The inputs that change what is built and how it is checked.'
+    required: false
+    default: ''
+
+outputs:
+  key:
+    description: 'The cache key, or empty.'
+    value: ${{ steps.key.outputs.key }}
+
+runs:
+  using: 'composite'
+  steps:
+    - name: Work out the cache key
+      id: key
+      uses: actions/github-script@v9
+      env:
+        ACTION_PATH: ${{ github.action_path }}
+        CACHE_COMMIT: ${{ inputs.commit }}
+        CACHE_CHECKS: ${{ inputs.checks }}
+        CACHE_BUILD: ${{ inputs.build }}
+      with:
+        script: |
+          const { runCacheKey } = require(`${process.env.ACTION_PATH}/../plugin-check-report.js`)
+          // The .github folder of the toolbox: a change to the workflow or an action misses the cache.
+          const TOOLBOX_DIR = `${process.env.ACTION_PATH}/../../..`
+          process.exitCode = await runCacheKey({ core, env: { ...process.env, TOOLBOX_DIR } })
