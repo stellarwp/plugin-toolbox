@@ -14,7 +14,8 @@ name: Plugin Check
 # Four jobs, so the third-party action never holds a token that can write. The comments are written
 # by .github/actions/pr-comment, which calls the GitHub API itself:
 #   start   posts "in progress" on the pull request.
-#   plan    lists the excluded checks, and decides whether the target branch is checked too.
+#   plan    lists the excluded checks, and decides whether the target branch is checked too. When it
+#           is, and a push already saved that commit's results, they come from the cache instead.
 #   check   builds the plugin and runs wordpress/plugin-check-action. Read-only token. It runs for
 #           the pull request ("head") and, when the repository has no baseline file, for the commit
 #           the pull request targets ("base"), in parallel.
@@ -200,7 +201,11 @@ jobs:
     permissions:
       contents: read
     outputs:
-      matrix: ${{ steps.target.outputs.matrix }}
+      # Without "base" when the target branch's results came from the cache.
+      matrix: ${{ steps.cached-artifact.outcome == 'success' && '{"target":["head"]}' || steps.target.outputs.matrix }}
+      cache-key: ${{ steps.cache-key.outputs.key }}
+      # The release "latest" resolved to for the key, so the build runs the same pup.
+      pup-version: ${{ steps.cache-key.outputs.pup-release || inputs.pup-version }}
       base: ${{ steps.target.outputs.base }}
       checks: ${{ steps.exclude.outputs.checks }}
       head-sha: ${{ steps.refs.outputs.head }}
@@ -299,6 +304,48 @@ jobs:
             echo 'matrix={"target":["head"]}' >> "$GITHUB_OUTPUT"
             echo 'base=false' >> "$GITHUB_OUTPUT"
           fi
+
+      # With no baseline file, a push saves its results and a pull request reuses the ones of its
+      # target commit. The key covers that commit and everything else that can change the results.
+      # A manual run and strict mode do not use the cache.
+      - name: Name the cached results
+        id: cache-key
+        if: >-
+          ${{ (github.event_name == 'push' || github.event_name == 'pull_request') && inputs.mode != 'strict'
+          && inputs.head-ref == '' && inputs.base-ref == ''
+          && hashFiles('source/.plugin-check-baseline.json') == '' }}
+        continue-on-error: true
+        uses: $/.github/actions/plugin-check-report/cache-key
+        with:
+          commit: ${{ github.event.pull_request.base.sha || github.sha }}
+          checks: ${{ steps.exclude.outputs.checks }}
+          pup-version: ${{ inputs.build-command == '' && inputs.pup-version || '' }}
+          build: >-
+            ${{ toJSON(format('{0}|{1}|{2}|{3}|{4}|{5}|{6}|{7}', inputs.plugin-slug, inputs.main-file,
+            inputs.build-command, inputs.pup-version, inputs.php-version, inputs.memory-limit,
+            inputs.submodules, inputs.runs-on)) }}
+
+      - name: Restore the target branch's results
+        id: cached
+        if: ${{ github.event_name == 'pull_request' && steps.cache-key.outputs.key != '' }}
+        continue-on-error: true
+        uses: actions/cache/restore@v6
+        with:
+          path: plugin-check-cache/plugin-check-results.txt
+          key: ${{ steps.cache-key.outputs.key }}
+
+      # The same artifact the "base" check would upload, so the report job does not change. If this
+      # fails, the target branch is built and checked as usual.
+      - name: Upload the cached results
+        id: cached-artifact
+        if: ${{ steps.cached.outputs.cache-hit == 'true' }}
+        continue-on-error: true
+        uses: actions/upload-artifact@v7
+        with:
+          name: plugin-check-results-${{ inputs.plugin-slug }}
+          path: plugin-check-cache/plugin-check-results.txt
+          if-no-files-found: error
+          overwrite: true
 
   check:
     name: Plugin Check run (${{ matrix.target }})
@@ -439,7 +486,7 @@ jobs:
         with:
           production: 'no'
           prerelease: dev
-          pup-version: ${{ inputs.pup-version }}
+          pup-version: ${{ needs.plan.outputs.pup-version }}
           working-directory: source
 
       # The secrets reach this step only, never the job, so the third-party action later in this
@@ -454,7 +501,7 @@ jobs:
           production: 'no'
           check: 'no'
           i18n: 'no'
-          pup-version: ${{ inputs.pup-version }}
+          pup-version: ${{ needs.plan.outputs.pup-version }}
           working-directory: source
         env:
           COMPOSER_AUTH: >-
@@ -664,6 +711,24 @@ jobs:
           base-required: ${{ needs.plan.outputs.base == 'true' }}
           baseline-changed: ${{ steps.changed.outputs.changed == 'true' }}
           base-ref: ${{ inputs.base-ref }}
+
+      # Only after a compare that passed, on a push: that commit's results, for the pull requests
+      # that will target it. This job runs no third-party action.
+      - name: Keep the results for pull requests
+        id: keep
+        if: ${{ github.event_name == 'push' && needs.plan.outputs.cache-key != '' }}
+        continue-on-error: true
+        run: |
+          mkdir -p plugin-check-cache
+          cp "$RESULTS" plugin-check-cache/plugin-check-results.txt
+
+      - name: Save the results
+        if: ${{ steps.keep.outcome == 'success' }}
+        continue-on-error: true
+        uses: actions/cache/save@v6
+        with:
+          path: plugin-check-cache/plugin-check-results.txt
+          key: ${{ needs.plan.outputs.cache-key }}
 
       - name: Post the result
         if: ${{ !cancelled() && env.COMMENT == 'true' }}

@@ -21,8 +21,11 @@
  * `process.exitCode` from it, so the step fails without github-script adding a second error.
  */
 
+const crypto = require('node:crypto')
 const fs = require('node:fs')
 const path = require('node:path')
+
+const { validatePupVersion, resolvePupRelease } = require('../../lib/pup.js')
 
 /** Title of every annotation. */
 const TITLE = 'Plugin Check'
@@ -1372,6 +1375,127 @@ function runExcludeChecks({ core, env }) {
   }
 }
 
+/** Where the latest releases are asked for. The action and wp-env install these. */
+const PLUGIN_CHECK_API = 'https://api.wordpress.org/plugins/info/1.0/plugin-check.json'
+const WORDPRESS_API = 'https://api.wordpress.org/core/version-check/1.7/'
+
+/**
+ * A hash of every file in a folder, by path and content.
+ *
+ * @param {string} dir The folder.
+ *
+ * @returns {string} The hash.
+ */
+function hashFolder(dir) {
+  const hash = crypto.createHash('sha256')
+  const files = fs
+    .readdirSync(dir, { recursive: true, withFileTypes: true })
+    .filter((entry) => entry.isFile())
+    .map((entry) => path.relative(dir, path.join(entry.parentPath, entry.name)))
+    .sort(compareCodePoints)
+
+  for (const file of files) {
+    hash.update(`${file}\0`).update(fs.readFileSync(path.join(dir, file))).update('\0')
+  }
+
+  return hash.digest('hex')
+}
+
+/**
+ * The cache key of one commit's results. It covers everything that can change them.
+ *
+ * @param {object} parts          The parts.
+ * @param {string} parts.commit   The commit that was checked.
+ * @param {object} parts.versions The Plugin Check and WordPress releases.
+ * @param {string} parts.pup      The pup release that builds. Empty with build-command.
+ * @param {string} parts.checks   The excluded checks.
+ * @param {string} parts.build    The build and check inputs, as JSON.
+ * @param {string} parts.toolbox  The hash of this repository's CI files.
+ *
+ * @returns {string} The key. It starts with the artifact name and the commit, to be readable.
+ */
+function cacheKey({ commit, versions, pup, checks, build, toolbox }) {
+  const rest = JSON.stringify([versions.pluginCheck, versions.wordpress, pup, checks, build, toolbox])
+
+  return `plugin-check-results-${commit}-${crypto.createHash('sha256').update(rest).digest('hex').slice(0, 16)}`
+}
+
+/**
+ * The latest Plugin Check and WordPress releases.
+ *
+ * @param {Function} request The fetch to use.
+ *
+ * @throws {Error} When either cannot be read.
+ *
+ * @returns {Promise<{pluginCheck: string, wordpress: string}>} The versions.
+ */
+async function latestVersions(request) {
+  const read = async (url) => {
+    const response = await request(url, { signal: AbortSignal.timeout(10000) })
+    if (!response.ok) {
+      throw new Error(`${url} answered ${response.status}`)
+    }
+
+    return response.json()
+  }
+
+  const [plugin, core] = await Promise.all([read(PLUGIN_CHECK_API), read(WORDPRESS_API)])
+  const versions = { pluginCheck: plugin?.version, wordpress: core?.offers?.[0]?.current }
+  if (!versions.pluginCheck || !versions.wordpress) {
+    throw new Error('wordpress.org did not give both versions')
+  }
+
+  return versions
+}
+
+/**
+ * Sets the `key` and `pup-release` outputs. The release is the one `latest` resolved to, for the build
+ * jobs to run the pup the key names. Both are empty when the key cannot be worked out, which only
+ * means nothing is cached: this never fails the check.
+ *
+ * @param {object}   input       The toolkit.
+ * @param {object}   input.core  The toolkit core.
+ * @param {object}   input.env   CACHE_COMMIT, CACHE_CHECKS, CACHE_BUILD,
+ *                              CACHE_PUP_VERSION, CACHE_TOKEN and TOOLBOX_DIR.
+ * @param {Function} input.fetch The fetch to use. Default: the global one.
+ *
+ * @returns {Promise<number>} 0.
+ */
+async function runCacheKey({ core, env, fetch: request = fetch }) {
+  let key = ''
+  let pup = ''
+
+  try {
+    if (!env.CACHE_COMMIT) {
+      throw new Error('there is no commit to name')
+    }
+    const pupVersion = env.CACHE_PUP_VERSION
+      ? await resolvePupRelease({
+          version: validatePupVersion(env.CACHE_PUP_VERSION),
+          token: env.CACHE_TOKEN || '',
+          fetchImpl: (url, options) => request(url, { ...options, signal: AbortSignal.timeout(10000) }),
+        })
+      : ''
+    key = cacheKey({
+      commit: env.CACHE_COMMIT,
+      versions: await latestVersions(request),
+      pup: pupVersion,
+      checks: env.CACHE_CHECKS ?? '',
+      build: env.CACHE_BUILD ?? '',
+      toolbox: hashFolder(env.TOOLBOX_DIR),
+    })
+    pup = pupVersion
+    core.info(`Cache key: ${key}`)
+  } catch (error) {
+    core.notice(`The target branch results are not cached: ${error.message}`, { title: TITLE })
+  }
+
+  core.setOutput('key', key)
+  core.setOutput('pup-release', pup)
+
+  return 0
+}
+
 /**
  * The command line: `compare`, `update` and `exclude-checks`.
  *
@@ -1451,6 +1575,7 @@ module.exports = {
   badgeStamp,
   buildComment,
   buildRows,
+  cacheKey,
   change,
   checkResultsText,
   commandLog,
@@ -1464,6 +1589,8 @@ module.exports = {
   excludedChecks,
   finishBadge,
   formatBaseline,
+  hashFolder,
+  latestVersions,
   linksLine,
   main,
   parseExcludeFile,
@@ -1475,6 +1602,7 @@ module.exports = {
   readTargetResults,
   readIfFile,
   readJsonValues,
+  runCacheKey,
   runCompare,
   runCouldNotRun,
   runExcludeChecks,

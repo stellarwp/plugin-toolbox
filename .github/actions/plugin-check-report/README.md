@@ -229,6 +229,20 @@ nothing to compare, the action writes a short body instead, "Plugin Check could 
 same badge and a link to the run, so "in progress" never stays on the pull request. A body the
 compare wrote is never replaced.
 
+### Cached target branch results
+
+With no baseline file, a pull request is compared with its target branch. A push already checks that
+commit, so it saves its results in the GitHub Actions cache, and the pull request reuses them instead
+of building the target again. There is no `Plugin Check run (base)` job then.
+
+The key covers the commit, the latest Plugin Check and WordPress releases, the pup release, the
+excluded checks, the build and check inputs, and this repository's CI files. With `pup-version:
+latest`, the release is resolved once and the build jobs run that one. Only an exact match is used. On a miss, the
+target branch is built and checked as before. That happens when the push run is still going, was
+canceled or failed, when the entry expired (GitHub removes caches not used for 7 days), or when a new
+release came out. The caller has to run on `push` to the target branch for there to be anything to
+reuse. Manual runs and `strict` mode do not use the cache.
+
 ## The check name
 
 A job in a called workflow reports as `<caller job id> / <job name>`. With the template's job id,
