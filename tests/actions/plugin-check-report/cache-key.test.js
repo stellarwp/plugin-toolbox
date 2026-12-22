@@ -13,6 +13,7 @@ const PARTS = {
   versions: { pluginCheck: '2.2.0', wordpress: '7.2' },
   checks: 'late_escaping\ni18n_usage',
   build: '{"plugin-slug":"give"}',
+  pup: '2.0.0',
   toolbox: 'f00',
 }
 
@@ -47,6 +48,7 @@ describe('cacheKey', () => {
     'excluded checks': { checks: 'late_escaping' },
     'build inputs': { build: '{"plugin-slug":"other"}' },
     'toolbox files': { toolbox: 'f01' },
+    'pup release': { pup: '2.1.0' },
   })) {
     it(`changes with the ${name}`, () => {
       assert.notEqual(report.cacheKey({ ...PARTS, ...change }), report.cacheKey(PARTS))
@@ -97,5 +99,39 @@ describe('runCacheKey', () => {
 
     await report.runCacheKey({ core, env: { ...env, CACHE_COMMIT: '' }, fetch: goodFetch })
     assert.equal(core.outputs.key, '')
+  })
+
+  const latest = (tag) => async (url) =>
+    url.includes('stellarwp/pup') ? { ok: true, json: async () => ({ tag_name: tag }) } : goodFetch(url)
+
+  async function run(version, fetch) {
+    const core = fakeCore()
+    await report.runCacheKey({ core, env: { ...env, CACHE_PUP_VERSION: version }, fetch })
+
+    return core.outputs
+  }
+
+  it('resolves latest to a pup release, puts it in the key and outputs it', async () => {
+    const first = await run('latest', latest('2.0.0'))
+    const second = await run('latest', latest('2.1.0'))
+
+    assert.equal(first['pup-release'], '2.0.0')
+    assert.equal(second['pup-release'], '2.1.0')
+    assert.notEqual(first.key, second.key)
+  })
+
+  it('asks nothing about pup for a pinned release', async () => {
+    const outputs = await run('2.0.0', goodFetch)
+
+    assert.equal(outputs['pup-release'], '2.0.0')
+    assert.match(outputs.key, /^plugin-check-results-abc123-/)
+  })
+
+  it('sets an empty key and release when latest cannot be read', async () => {
+    const outputs = await run('latest', async (url) =>
+      url.includes('stellarwp/pup') ? { ok: false, status: 403 } : goodFetch(url)
+    )
+
+    assert.deepEqual(outputs, { key: '', 'pup-release': '' })
   })
 })

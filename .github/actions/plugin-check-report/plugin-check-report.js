@@ -25,6 +25,8 @@ const crypto = require('node:crypto')
 const fs = require('node:fs')
 const path = require('node:path')
 
+const { validatePupVersion, resolvePupRelease } = require('../../lib/pup.js')
+
 /** Title of every annotation. */
 const TITLE = 'Plugin Check'
 
@@ -1405,14 +1407,15 @@ function hashFolder(dir) {
  * @param {object} parts          The parts.
  * @param {string} parts.commit   The commit that was checked.
  * @param {object} parts.versions The Plugin Check and WordPress releases.
+ * @param {string} parts.pup      The pup release that builds. Empty with build-command.
  * @param {string} parts.checks   The excluded checks.
  * @param {string} parts.build    The build and check inputs, as JSON.
  * @param {string} parts.toolbox  The hash of this repository's CI files.
  *
  * @returns {string} The key. It starts with the artifact name and the commit, to be readable.
  */
-function cacheKey({ commit, versions, checks, build, toolbox }) {
-  const rest = JSON.stringify([versions.pluginCheck, versions.wordpress, checks, build, toolbox])
+function cacheKey({ commit, versions, pup, checks, build, toolbox }) {
+  const rest = JSON.stringify([versions.pluginCheck, versions.wordpress, pup, checks, build, toolbox])
 
   return `plugin-check-results-${commit}-${crypto.createHash('sha256').update(rest).digest('hex').slice(0, 16)}`
 }
@@ -1446,36 +1449,49 @@ async function latestVersions(request) {
 }
 
 /**
- * Sets the `key` output. It is empty when the key cannot be worked out, which only means nothing is
- * cached: this never fails the check.
+ * Sets the `key` and `pup-release` outputs. The release is the one `latest` resolved to, for the build
+ * jobs to run the pup the key names. Both are empty when the key cannot be worked out, which only
+ * means nothing is cached: this never fails the check.
  *
  * @param {object}   input       The toolkit.
  * @param {object}   input.core  The toolkit core.
- * @param {object}   input.env   CACHE_COMMIT, CACHE_CHECKS, CACHE_BUILD and TOOLBOX_DIR.
+ * @param {object}   input.env   CACHE_COMMIT, CACHE_CHECKS, CACHE_BUILD,
+ *                              CACHE_PUP_VERSION, CACHE_TOKEN and TOOLBOX_DIR.
  * @param {Function} input.fetch The fetch to use. Default: the global one.
  *
  * @returns {Promise<number>} 0.
  */
 async function runCacheKey({ core, env, fetch: request = fetch }) {
   let key = ''
+  let pup = ''
 
   try {
     if (!env.CACHE_COMMIT) {
       throw new Error('there is no commit to name')
     }
+    const pupVersion = env.CACHE_PUP_VERSION
+      ? await resolvePupRelease({
+          version: validatePupVersion(env.CACHE_PUP_VERSION),
+          token: env.CACHE_TOKEN || '',
+          fetchImpl: request,
+        })
+      : ''
     key = cacheKey({
       commit: env.CACHE_COMMIT,
       versions: await latestVersions(request),
+      pup: pupVersion,
       checks: env.CACHE_CHECKS ?? '',
       build: env.CACHE_BUILD ?? '',
       toolbox: hashFolder(env.TOOLBOX_DIR),
     })
+    pup = pupVersion
     core.info(`Cache key: ${key}`)
   } catch (error) {
     core.notice(`The target branch results are not cached: ${error.message}`, { title: TITLE })
   }
 
   core.setOutput('key', key)
+  core.setOutput('pup-release', pup)
 
   return 0
 }

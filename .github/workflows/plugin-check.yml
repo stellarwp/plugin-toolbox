@@ -204,6 +204,8 @@ jobs:
       # Without "base" when the target branch's results came from the cache.
       matrix: ${{ steps.cached-artifact.outcome == 'success' && '{"target":["head"]}' || steps.target.outputs.matrix }}
       cache-key: ${{ steps.cache-key.outputs.key }}
+      # The release "latest" resolved to for the key, so the build runs the same pup.
+      pup-version: ${{ steps.cache-key.outputs.pup-release || inputs.pup-version }}
       base: ${{ steps.target.outputs.base }}
       checks: ${{ steps.exclude.outputs.checks }}
       head-sha: ${{ steps.refs.outputs.head }}
@@ -305,19 +307,19 @@ jobs:
 
       # With no baseline file, a push saves its results and a pull request reuses the ones of its
       # target commit. The key covers that commit and everything else that can change the results.
-      # A manual run and strict mode do not use the cache. Nor does a pup build with pup-version
-      # "latest": the key would not change with a new pup release.
+      # A manual run and strict mode do not use the cache.
       - name: Name the cached results
         id: cache-key
         if: >-
           ${{ (github.event_name == 'push' || github.event_name == 'pull_request') && inputs.mode != 'strict'
-          && inputs.head-ref == '' && inputs.base-ref == '' && (inputs.build-command != '' || inputs.pup-version != 'latest')
+          && inputs.head-ref == '' && inputs.base-ref == ''
           && hashFiles('source/.plugin-check-baseline.json') == '' }}
         continue-on-error: true
         uses: $/.github/actions/plugin-check-report/cache-key
         with:
           commit: ${{ github.event.pull_request.base.sha || github.sha }}
           checks: ${{ steps.exclude.outputs.checks }}
+          pup-version: ${{ inputs.build-command == '' && inputs.pup-version || '' }}
           build: >-
             ${{ toJSON(format('{0}|{1}|{2}|{3}|{4}|{5}|{6}|{7}', inputs.plugin-slug, inputs.main-file,
             inputs.build-command, inputs.pup-version, inputs.php-version, inputs.memory-limit,
@@ -484,7 +486,7 @@ jobs:
         with:
           production: 'no'
           prerelease: dev
-          pup-version: ${{ inputs.pup-version }}
+          pup-version: ${{ needs.plan.outputs.pup-version }}
           working-directory: source
 
       # The secrets reach this step only, never the job, so the third-party action later in this
@@ -499,7 +501,7 @@ jobs:
           production: 'no'
           check: 'no'
           i18n: 'no'
-          pup-version: ${{ inputs.pup-version }}
+          pup-version: ${{ needs.plan.outputs.pup-version }}
           working-directory: source
         env:
           COMPOSER_AUTH: >-

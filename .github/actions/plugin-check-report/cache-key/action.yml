@@ -16,11 +16,22 @@ inputs:
     description: 'The inputs that change what is built and how it is checked.'
     required: false
     default: ''
+  pup-version:
+    description: 'The pup release that builds, or latest. Empty when pup does not build.'
+    required: false
+    default: ''
+  token:
+    description: 'Authenticates the latest lookup of pup-version.'
+    required: false
+    default: ${{ github.token }}
 
 outputs:
   key:
     description: 'The cache key, or empty.'
     value: ${{ steps.key.outputs.key }}
+  pup-release:
+    description: 'The release pup-version resolved to, or empty.'
+    value: ${{ steps.key.outputs.pup-release }}
 
 runs:
   using: 'composite'
@@ -33,6 +44,8 @@ runs:
         CACHE_COMMIT: ${{ inputs.commit }}
         CACHE_CHECKS: ${{ inputs.checks }}
         CACHE_BUILD: ${{ inputs.build }}
+        CACHE_PUP_VERSION: ${{ inputs.pup-version }}
+        CACHE_TOKEN: ${{ inputs.token }}
       with:
         script: |
           const { runCacheKey } = require(`${process.env.ACTION_PATH}/../plugin-check-report.js`)
