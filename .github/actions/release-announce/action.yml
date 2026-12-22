@@ -1,0 +1,83 @@
+# Announces a release on Slack: the version's changelog entry from the readme.txt, in a code block,
+# and a link to the GitHub release. Meant to run after release-publish, with its `release-url`.
+#
+# The work lives in release-announce.js. actions/github-script runs it, so there is nothing to
+# install and nothing to build.
+name: Release announce
+description: Posts a release's changelog entry and a link to its GitHub release to a Slack incoming webhook
+
+inputs:
+  webhook:
+    description: >-
+      The Slack incoming webhook to post to, from a secret. Anyone with the URL can post to its
+      channel, so never write it into a workflow.
+    required: true
+  version:
+    description: >-
+      The version released: three or four numeric parts, such as 4.17.0 or 4.17.0.1. A leading `v`,
+      as some release tags carry, is dropped.
+    required: true
+  release-url:
+    description: "The GitHub release page: release-publish's `release-url` output, or `github.event.release.html_url`."
+    required: true
+  name:
+    description: 'The name the title shows, before the version. The repository name when empty.'
+    required: false
+    default: ${{ github.event.repository.name }}
+  emoji:
+    description: 'An emoji code to lead the title with, such as `:my-plugin:`. Empty for none.'
+    required: false
+    default: ''
+  entry:
+    description: >-
+      The changelog entry itself, such as the `changelog` output of the changelogger's
+      `get-changelog-contents` command. When set, no file is read. Use it for a changelog whose headers
+      are not one of the two `=` forms.
+    required: false
+    default: ''
+  changelog-file:
+    description: >-
+      The file the entry is read from, relative to the checkout. Entries headed `= [4.17.0] date =`
+      and `= 4.17.0: date =` are both read. A file with no entry for the version posts the title and
+      the link only, with a warning.
+    required: false
+    default: 'readme.txt'
+  working-directory:
+    description: >-
+      Where the repository is checked out, relative to the workspace or absolute. Empty is the
+      workspace.
+    required: false
+    default: ''
+
+outputs:
+  posted:
+    description: >-
+      `true` when Slack accepted the message. `false` when the post failed or an input was wrong, which
+      is a warning, not a failed step: the release is already out by then.
+    value: ${{ steps.announce.outputs.posted }}
+
+runs:
+  using: 'composite'
+  steps:
+    - name: Announce the release on Slack
+      id: announce
+      uses: actions/github-script@v9
+      env:
+        # github-script's require() resolves against the workspace of the repository being built,
+        # not this action's directory, so the path has to be passed in.
+        ACTION_PATH: ${{ github.action_path }}
+        # Read from process.env rather than interpolated into the script, so an input is data and
+        # never part of the program.
+        INPUT_WEBHOOK: ${{ inputs.webhook }}
+        INPUT_VERSION: ${{ inputs.version }}
+        INPUT_RELEASE_URL: ${{ inputs.release-url }}
+        # A caller passing an empty name gets no default from the runner, so the fallback is here too.
+        INPUT_NAME: ${{ inputs.name || github.event.repository.name }}
+        INPUT_EMOJI: ${{ inputs.emoji }}
+        INPUT_ENTRY: ${{ inputs.entry }}
+        INPUT_CHANGELOG_FILE: ${{ inputs.changelog-file }}
+        INPUT_WORKING_DIRECTORY: ${{ inputs.working-directory }}
+      with:
+        script: |
+          const { run } = require(`${process.env.ACTION_PATH}/release-announce.js`)
+          await run({ core, env: process.env })
