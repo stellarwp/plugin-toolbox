@@ -1,0 +1,54 @@
+name: Code Extra Validations
+
+# Runs extra repository validations (view PHPDocs, shellcheck, PHP package names, PHP test
+# namespaces, changelog checks) in a single job through stellarwp/plugin-toolbox.
+#
+# Run it locally: `dev_scripts/validate-phpdoc-views.sh`, `shellcheck **/*.sh`,
+# `dev_scripts/validate-php-package-names.sh`, `dev_scripts/validate-php-tests-namespace.sh`.
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+  pull_request:
+    types:
+      - edited
+      - labeled
+      - opened
+      - ready_for_review
+      - reopened
+      - synchronize
+      - unlabeled
+
+concurrency:
+  group: >-
+    code-extra-validations-${{
+      github.event_name == 'pull_request'
+      && (github.event.action != 'edited' || github.event.changes.base != null)
+      && ((github.event.action != 'labeled' && github.event.action != 'unlabeled') || github.event.label.name == 'No Changelog Needed')
+      && github.event.pull_request.number
+      || github.run_id
+    }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+jobs:
+  validations:
+    if: >-
+      ${{
+        github.event_name != 'pull_request'
+        || (
+          (github.event.action != 'edited' || github.event.changes.base != null)
+          && ((github.event.action != 'labeled' && github.event.action != 'unlabeled') || github.event.label.name == 'No Changelog Needed')
+        )
+      }}
+    permissions:
+      contents: read
+      pull-requests: read
+    uses: stellarwp/plugin-toolbox/.github/workflows/code-extra-validations.yml@main
+    with:
+      skip-draft-prefixes: |
+        release/
+        bucket/

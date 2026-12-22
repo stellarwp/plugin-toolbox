@@ -1,0 +1,39 @@
+name: PHP Compatibility
+
+# Runs PHP compatibility checks and composer.json vs platform_check.php verification through the
+# shared workflow in stellarwp/plugin-toolbox/.github/workflows/php-compatibility.yml.
+#
+# Run it locally: `composer compatibility:php-7.4 && composer compatibility:php-8.3`
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+  pull_request:
+    types:
+      - opened
+      - ready_for_review
+      - reopened
+      - synchronize
+
+concurrency:
+  group: php-compatibility-${{ github.event.pull_request.number || github.run_id }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+jobs:
+  php-compatibility:
+    permissions:
+      contents: read
+      pull-requests: read
+    uses: stellarwp/plugin-toolbox/.github/workflows/php-compatibility.yml@main
+    with:
+      php-version: '7.4'
+      target-php-versions: '7.4,8.3'
+      skip-draft-prefixes: |
+        release/
+        bucket/
+    secrets:
+      github-token: ${{ secrets.GH_BOT_TOKEN }}

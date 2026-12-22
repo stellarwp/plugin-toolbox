@@ -1,0 +1,85 @@
+name: Generate Zip
+
+# Builds a QA or production zip on manual dispatch or human PR approval, and marks any prior PR zip
+# comment as outdated on pull_request synchronize, through stellarwp/plugin-toolbox.
+#
+# Run it locally: `pup build && pup check --dev && pup i18n && pup package "$(pup get-version --dev)"`
+
+on:
+  pull_request:
+    types:
+      - synchronize
+  pull_request_review:
+    types:
+      - submitted
+  workflow_dispatch:
+    inputs:
+      ref:
+        description: 'Git ref (branch, tag, or commit) to build'
+        required: false
+        type: string
+        default: ''
+      production:
+        description: 'Is this a production build?'
+        required: false
+        type: choice
+        default: 'no'
+        options:
+          - 'yes'
+          - 'no'
+      prerelease:
+        description: 'Pre-release label for QA builds'
+        required: false
+        type: choice
+        default: dev
+        options:
+          - dev
+          - alpha
+          - beta
+          - rc
+      sequence:
+        description: 'Optional sequence number for numbered QA builds'
+        required: false
+        type: string
+        default: ''
+      expected_version:
+        description: 'Expected version number validated before building'
+        required: false
+        type: string
+        default: ''
+      slack_channel:
+        description: 'Slack channel ID to post to'
+        required: false
+        type: string
+        default: ''
+      slack_thread:
+        description: 'Slack thread to post to'
+        required: false
+        type: string
+        default: ''
+
+permissions:
+  contents: read
+
+jobs:
+  generate-zip:
+    permissions:
+      contents: read
+      pull-requests: write
+    uses: stellarwp/plugin-toolbox/.github/workflows/generate-zip.yml@main
+    with:
+      ref: ${{ inputs.ref || '' }}
+      production: ${{ inputs.production || 'no' }}
+      prerelease: ${{ inputs.prerelease || 'dev' }}
+      sequence: ${{ inputs.sequence || '' }}
+      expected-version: ${{ inputs.expected_version || '' }}
+      slack-channel: ${{ inputs.slack_channel || '' }}
+      slack-thread: ${{ inputs.slack_thread || '' }}
+    secrets:
+      github-token: ${{ secrets.GH_BOT_TOKEN }}
+      s3-bucket: ${{ secrets.PACKAGED_ZIP_BUCKET }}
+      s3-access-key-id: ${{ secrets.S3_ACCESS_KEY_ID }}
+      s3-secret-access-key: ${{ secrets.S3_SECRET_ACCESS_KEY }}
+      s3-region: ${{ secrets.PACKAGED_ZIP_REGION }}
+      s3-endpoint: ${{ secrets.S3_ENDPOINT }}
+      slack-secret: ${{ secrets.ZIP_JENKINS_SECRET }}

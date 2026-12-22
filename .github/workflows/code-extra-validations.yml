@@ -1,0 +1,247 @@
+name: Code Extra Validations
+
+# Runs lightweight repository validations (views PHPDoc, shell scripts, PHP package names, PHP test
+# namespaces, changelog validation, changelog entry) as steps in a single 2vcpu job, gated by a
+# single multi-group GitHub API changed-files check with zero checkout when skipped.
+#
+# A reusable workflow. A plugin repository calls it from a thin workflow of its own; copy
+# templates/workflows/code-extra-validations.yml.
+#
+# Run it locally: run the individual dev_scripts/validate-*.sh scripts and `shellcheck **/*.sh`.
+
+on:
+  workflow_call:
+    inputs:
+      runs-on:
+        description: 'Runner label, for example `ubuntu-latest`.'
+        required: false
+        type: string
+        default: blacksmith-2vcpu-ubuntu-2404
+      skip-draft-prefixes:
+        description: 'Branch prefixes, one per line, whose draft pull requests skip this workflow.'
+        required: false
+        type: string
+        default: ''
+      base-branch-prefix:
+        description: 'Head branch prefix that requires changelog validation and entry checks on PRs.'
+        required: false
+        type: string
+        default: 'base/'
+      no-changelog-label:
+        description: 'Pull request label that exempts a base-branch PR from changelog checks.'
+        required: false
+        type: string
+        default: 'No Changelog Needed'
+      views-command:
+        description: 'Command that validates view PHPDocs. Empty string disables the check.'
+        required: false
+        type: string
+        default: 'dev_scripts/validate-phpdoc-views.sh'
+      scripts-command:
+        description: 'Command that validates shell scripts. Empty string disables the check.'
+        required: false
+        type: string
+        default: 'shopt -s globstar nullglob && scripts=(**/*.sh) && ([ "${#scripts[@]}" -eq 0 ] || shellcheck "${scripts[@]}")'
+      php-packages-command:
+        description: 'Command that validates PHP package names. Empty string disables the check.'
+        required: false
+        type: string
+        default: 'dev_scripts/validate-php-package-names.sh'
+      php-tests-command:
+        description: 'Command that validates PHP test namespaces. Empty string disables the check.'
+        required: false
+        type: string
+        default: 'dev_scripts/validate-php-tests-namespace.sh'
+      changelog-validation-command:
+        description: >-
+          Command that validates changelog entries against non-main base branches. Receives
+          `origin/<base-ref>` as its first argument. Empty string disables the check.
+        required: false
+        type: string
+        default: 'dev_scripts/validate-changelog.sh'
+      changelog-entry-command:
+        description: >-
+          Command that checks a base-branch PR includes a new changelog entry. Receives
+          `origin/<base-ref>` as its first argument. Empty string disables the check.
+        required: false
+        type: string
+        default: 'dev_scripts/validate-new-changelog-entry.sh'
+
+jobs:
+  validations:
+    name: Code Extra Validations
+    runs-on: ${{ inputs.runs-on }}
+    timeout-minutes: 15
+    permissions:
+      contents: read
+      pull-requests: read
+    steps:
+      - name: Check whether this is a draft to skip
+        id: draft
+        uses: $/.github/actions/skip-drafts
+        with:
+          prefixes: ${{ inputs.skip-draft-prefixes }}
+
+      - name: Check changed file groups
+        id: changes
+        if: steps.draft.outputs.skip != 'true'
+        uses: $/.github/actions/changed-files
+        with:
+          groups: |
+            views:
+              - src/views/*
+              - src/admin_views/*
+            scripts:
+              - *.sh
+            php-packages:
+              - *src/*
+            php-tests:
+              - tests/*
+            changelog-files:
+              - *.php
+              - *.js
+              - '!tests/*'
+
+      - name: Resolve which validations run
+        id: plan
+        if: steps.draft.outputs.skip != 'true'
+        env:
+          GROUPS_JSON: ${{ steps.changes.outputs.groups }}
+          EVENT_NAME: ${{ github.event_name }}
+          HEAD_REF: ${{ github.head_ref }}
+          BASE_PREFIX: ${{ inputs.base-branch-prefix }}
+          HAS_NO_CHANGELOG_LABEL: ${{ contains(github.event.pull_request.labels.*.name, inputs.no-changelog-label) }}
+          VIEWS_CMD: ${{ inputs.views-command }}
+          SCRIPTS_CMD: ${{ inputs.scripts-command }}
+          PHP_PACKAGES_CMD: ${{ inputs.php-packages-command }}
+          PHP_TESTS_CMD: ${{ inputs.php-tests-command }}
+          CHANGELOG_VAL_CMD: ${{ inputs.changelog-validation-command }}
+          CHANGELOG_ENTRY_CMD: ${{ inputs.changelog-entry-command }}
+        run: |
+          set -euo pipefail
+          group_on() {
+            jq -er --arg k "$1" '.[$k] == true' <<< "$GROUPS_JSON" >/dev/null 2>&1
+          }
+
+          is_base_pr=false
+          if [ "$EVENT_NAME" = "pull_request" ] && [ -n "$BASE_PREFIX" ] && [[ "$HEAD_REF" == "$BASE_PREFIX"* ]] && [ "$HAS_NO_CHANGELOG_LABEL" != "true" ]; then
+            is_base_pr=true
+          fi
+
+          run_views=false
+          if [ -n "$VIEWS_CMD" ] && group_on views; then run_views=true; fi
+
+          run_scripts=false
+          if [ -n "$SCRIPTS_CMD" ] && group_on scripts; then run_scripts=true; fi
+
+          run_php_packages=false
+          if [ -n "$PHP_PACKAGES_CMD" ] && group_on php-packages; then run_php_packages=true; fi
+
+          run_php_tests=false
+          if [ -n "$PHP_TESTS_CMD" ] && group_on php-tests; then run_php_tests=true; fi
+
+          run_changelog_validation=false
+          if [ -n "$CHANGELOG_VAL_CMD" ]; then
+            if [ "$EVENT_NAME" != "pull_request" ]; then
+              run_changelog_validation=true
+            elif [ "$is_base_pr" = "true" ] && group_on changelog-files; then
+              run_changelog_validation=true
+            fi
+          fi
+
+          run_changelog_entry=false
+          if [ -n "$CHANGELOG_ENTRY_CMD" ] && [ "$is_base_pr" = "true" ]; then
+            run_changelog_entry=true
+          fi
+
+          run_any=false
+          if [ "$run_views" = "true" ] || [ "$run_scripts" = "true" ] || [ "$run_php_packages" = "true" ] || \
+             [ "$run_php_tests" = "true" ] || [ "$run_changelog_validation" = "true" ] || [ "$run_changelog_entry" = "true" ]; then
+            run_any=true
+          fi
+
+          fetch_depth=1
+          if [ "$run_changelog_entry" = "true" ]; then
+            fetch_depth=0
+          fi
+
+          {
+            echo "run-any=$run_any"
+            echo "views=$run_views"
+            echo "scripts=$run_scripts"
+            echo "php-packages=$run_php_packages"
+            echo "php-tests=$run_php_tests"
+            echo "changelog-validation=$run_changelog_validation"
+            echo "changelog-entry=$run_changelog_entry"
+            echo "fetch-depth=$fetch_depth"
+          } >> "$GITHUB_OUTPUT"
+
+      - name: Check out the repository
+        if: steps.plan.outputs.run-any == 'true'
+        uses: actions/checkout@v7
+        with:
+          fetch-depth: ${{ steps.plan.outputs.fetch-depth }}
+          persist-credentials: false
+
+      - name: Validate view PHPDocs
+        if: steps.plan.outputs.views == 'true'
+        env:
+          CMD: ${{ inputs.views-command }}
+        run: bash -eo pipefail -c "$CMD"
+
+      - name: Validate shell scripts
+        if: steps.plan.outputs.scripts == 'true'
+        env:
+          CMD: ${{ inputs.scripts-command }}
+        run: bash -eo pipefail -c "$CMD"
+
+      - name: Validate PHP package names
+        if: steps.plan.outputs.php-packages == 'true'
+        env:
+          CMD: ${{ inputs.php-packages-command }}
+        run: bash -eo pipefail -c "$CMD"
+
+      - name: Validate PHP test namespaces
+        if: steps.plan.outputs.php-tests == 'true'
+        env:
+          CMD: ${{ inputs.php-tests-command }}
+        run: bash -eo pipefail -c "$CMD"
+
+      - name: Validate changelog
+        if: steps.plan.outputs.changelog-validation == 'true'
+        env:
+          BASE_REF: ${{ github.base_ref || 'main' }}
+          CURRENT_REF: ${{ github.ref }}
+          CMD: ${{ inputs.changelog-validation-command }}
+        run: |
+          set -euo pipefail
+          git remote set-branches origin "$BASE_REF"
+          git fetch origin --depth=1
+
+          if [ "$BASE_REF" = "main" ]; then
+            echo "Validating changelog for main branch..."
+            if [ -n "$(ls -A changelog/ 2>/dev/null || true)" ]; then
+              echo "::error::changelog/ directory should be empty when merging to main."
+              exit 1
+            fi
+            if [ "$CURRENT_REF" != "refs/heads/main" ]; then
+              if ! git diff --name-only --diff-filter=ACMRTUXB "origin/$BASE_REF" | grep -Pq '^changelog\.txt$'; then
+                echo "::error::changelog.txt should have changes when merging to main."
+                exit 1
+              fi
+            fi
+            echo "Changelog validation passed for main branch."
+          else
+            bash -eo pipefail -c "$CMD \"origin/$BASE_REF\""
+          fi
+
+      - name: Validate new changelog entry
+        if: steps.plan.outputs.changelog-entry == 'true'
+        env:
+          BASE_REF: ${{ github.base_ref || 'main' }}
+          CMD: ${{ inputs.changelog-entry-command }}
+        run: |
+          set -euo pipefail
+          git remote set-branches origin "$BASE_REF"
+          git fetch origin --depth=1
+          bash -eo pipefail -c "$CMD \"origin/$BASE_REF\""

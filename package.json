@@ -4,7 +4,7 @@
   "description": "Shared CI for Nexcess plugin repositories",
   "license": "GPL-2.0-or-later",
   "scripts": {
-    "test": "node --test"
+    "test": "node --test && bun test tests/actions/run-slic-suites"
   },
   "devDependencies": {
     "@actions/core": "^3.0.1",

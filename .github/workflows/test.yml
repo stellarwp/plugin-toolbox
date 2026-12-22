@@ -3,7 +3,8 @@ name: Tests
 # This repo's own checks. A bug here reaches every repo that pins a tag from it, so the logic in the
 # actions is unit tested rather than only exercised by a real release.
 #
-# Run it locally: `npm install` once, then `node --test`. For the lint job, `actionlint`.
+# Run it locally: `npm install` once, then `node --test` and `bun test tests/actions/run-slic-suites`.
+# For the lint job, `actionlint`.
 
 on:
   push:
@@ -27,6 +28,8 @@ jobs:
         with:
           node-version: '24'
 
+      - uses: oven-sh/setup-bun@v2
+
       # `npm install`, not `npm ci`: ci exists to install from a committed lockfile, and no lockfile
       # is committed here. Each run resolves the newest versions the ranges in package.json allow,
       # which is the point. The tests drive the real @actions/github and @actions/core, and pinning
@@ -38,8 +41,11 @@ jobs:
       # No path argument: `node --test <dir>` is read as a module to load rather than a directory
       # to search on some Node versions, including the 24.x the runner ships. Bare `node --test`
       # finds every *.test.js under the repository on all of them.
-      - name: Run the unit tests
+      - name: Run the Node unit tests
         run: node --test
+
+      - name: Run the Bun unit tests
+        run: bun test tests/actions/run-slic-suites
 
   # The workflows and templates never run in this repository the way a plugin runs them, so a typo
   # in one would only show up in someone else's CI. actionlint also runs shellcheck on every run:

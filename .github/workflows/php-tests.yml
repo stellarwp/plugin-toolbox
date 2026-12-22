@@ -1,0 +1,253 @@
+name: PHP Tests
+
+# Runs batched Codeception PHP test suites on 2vcpu runners with inline changed-files + skip-drafts,
+# direct plugin downloads (no Docker S3 action), one setup-slic per PHP version/bin, and clean
+# between-suite isolation via run-slic-suites.
+#
+# A reusable workflow. A plugin repository calls it from a thin workflow of its own; copy
+# templates/workflows/php-tests.yml.
+#
+# Run it locally: `slic use <target> && slic run <suite>`
+
+on:
+  workflow_call:
+    inputs:
+      target:
+        description: 'Plugin directory and slic target name, e.g. `sfwd-lms` or `learndash-instructor-role`.'
+        required: true
+        type: string
+      php-versions:
+        description: 'JSON array of PHP versions to test against, e.g. `["7.4","8.3"]`.'
+        required: false
+        type: string
+        default: '["7.4","8.3"]'
+      bins:
+        description: >-
+          JSON array of suite bins to run per PHP version. Each object has `name` and `suites`
+          (comma-separated), and optional `plugins` (newline-separated) for bin-specific plugins.
+          Add-ons default to 1 bin (`integration,wpunit,snapshot`); larger repos can pass 2+ bins.
+        required: false
+        type: string
+        default: '[{"name":"all","suites":"integration,wpunit,snapshot"}]'
+      runs-on:
+        description: 'Runner label, for example `ubuntu-latest`.'
+        required: false
+        type: string
+        default: blacksmith-2vcpu-ubuntu-2404
+      changed-files:
+        description: >-
+          Globs, one per line. A pull request runs PHP tests only when it changes a matching file
+          (or carries `force-run-label`). An empty string (`''`) always runs.
+        required: false
+        type: string
+        default: |
+          *.php
+          tests/*php*
+          .github/*tests-php*
+          !tests/*acceptance*
+      skip-draft-prefixes:
+        description: 'Branch prefixes, one per line, whose draft pull requests skip PHP tests.'
+        required: false
+        type: string
+        default: ''
+      force-run-label:
+        description: 'PR label that forces PHP tests to run even when changed-files does not match.'
+        required: false
+        type: string
+        default: 'run-php-tests'
+      plugins:
+        description: >-
+          Dependency plugins to download next to the checkout via download-plugins, one per line
+          (`owner/name` for a GitHub release, bare slug for wordpress.org).
+        required: false
+        type: string
+        default: ''
+      wp-version:
+        description: 'WordPress version to run inside slic (`latest`, a specific version, or empty).'
+        required: false
+        type: string
+        default: 'latest'
+      slic-ref:
+        description: 'slic branch, tag, or commit passed to setup-slic.'
+        required: false
+        type: string
+        default: '2.5.1'
+      php-extensions:
+        description: 'Host PHP extensions setup-php installs, comma-separated.'
+        required: false
+        type: string
+        default: 'mbstring, intl, gd'
+      composer-install-args:
+        description: 'Arguments passed to `composer install` inside the target directory.'
+        required: false
+        type: string
+        default: '--no-interaction --no-progress --prefer-dist'
+      pre-test-command:
+        description: 'Optional bash run inside the target directory after Composer install and before setup-slic.'
+        required: false
+        type: string
+        default: ''
+      suite-args:
+        description: 'Extra arguments appended to `slic run` for every suite.'
+        required: false
+        type: string
+        default: ''
+      debug:
+        description: 'Enable Slic and Codeception debug output.'
+        required: false
+        type: boolean
+        default: false
+      fail-fast:
+        description: 'Stop a bin after its first failing suite instead of running all suites in the bin.'
+        required: false
+        type: boolean
+        default: false
+    secrets:
+      github-token:
+        description: 'Token for private GitHub plugin releases and private Composer packages.'
+        required: false
+
+jobs:
+  php-tests:
+    name: PHP Tests (PHP ${{ matrix.php-version }} - ${{ matrix.bin.name }})
+    runs-on: ${{ inputs.runs-on }}
+    timeout-minutes: 20
+    env:
+      HAS_GITHUB_TOKEN: ${{ secrets.github-token != '' }}
+      FORCE_RUN: ${{ github.event_name == 'pull_request' && inputs.force-run-label != '' && contains(github.event.pull_request.labels.*.name, inputs.force-run-label) }}
+    permissions:
+      contents: read
+      pull-requests: read
+    strategy:
+      fail-fast: false
+      matrix:
+        php-version: ${{ fromJson(inputs.php-versions) }}
+        bin: ${{ fromJson(inputs.bins) }}
+    steps:
+      - name: Check whether this is a draft to skip
+        id: draft
+        uses: $/.github/actions/skip-drafts
+        with:
+          prefixes: ${{ inputs.skip-draft-prefixes }}
+
+      - name: Check the files the pull request changes
+        id: changes
+        if: steps.draft.outputs.skip != 'true' && env.FORCE_RUN != 'true'
+        uses: $/.github/actions/changed-files
+        with:
+          changed-files: ${{ inputs.changed-files }}
+
+      - name: Decide whether to run this bin
+        id: gate
+        env:
+          DRAFT_SKIP: ${{ steps.draft.outputs.skip }}
+          FILES_CHANGED: ${{ steps.changes.outputs.changed }}
+        run: |
+          set -euo pipefail
+          should_run=false
+          if [ "$DRAFT_SKIP" != "true" ] && { [ "$FORCE_RUN" = "true" ] || [ "$FILES_CHANGED" = "true" ]; }; then
+            should_run=true
+          fi
+          echo "run=$should_run" >> "$GITHUB_OUTPUT"
+
+      - name: Check out the repository
+        if: steps.gate.outputs.run == 'true'
+        uses: actions/checkout@v7
+        with:
+          path: ${{ inputs.target }}
+          persist-credentials: false
+
+      - name: Download plugin dependencies
+        if: steps.gate.outputs.run == 'true' && (inputs.plugins != '' || (matrix.bin.plugins != null && matrix.bin.plugins != ''))
+        uses: $/.github/actions/download-plugins
+        with:
+          plugins: |
+            ${{ inputs.plugins }}
+            ${{ matrix.bin.plugins || '' }}
+          destination: .
+          token: ${{ secrets.github-token }}
+
+      - name: Set up host PHP and Composer
+        if: steps.gate.outputs.run == 'true'
+        uses: shivammathur/setup-php@v2
+        env:
+          use_builds_cache: ${{ startsWith(runner.name, 'blacksmith-') && 'true' || '' }}
+        with:
+          php-version: ${{ matrix.php-version }}
+          extensions: ${{ inputs.php-extensions }}
+          coverage: none
+          tools: composer:v2
+
+      - name: Hash Composer files
+        id: deps-hash
+        if: steps.gate.outputs.run == 'true'
+        env:
+          TARGET_DIR: ${{ inputs.target }}
+        run: |
+          set -euo pipefail
+          hash=$(git -C "$TARGET_DIR" ls-files -z -- composer.json composer.lock | sort -z | xargs -0 -r -I{} sha256sum "$TARGET_DIR/{}" | sha256sum | cut -d' ' -f1)
+          echo "hash=$hash" >> "$GITHUB_OUTPUT"
+
+      - name: Restore Composer dependencies
+        id: deps-cache
+        if: steps.gate.outputs.run == 'true'
+        uses: actions/cache/restore@v6
+        with:
+          path: ${{ inputs.target }}/vendor
+          key: v1-phptests-vendor-${{ runner.os }}-php${{ matrix.php-version }}-${{ github.ref_name }}-${{ steps.deps-hash.outputs.hash }}
+          restore-keys: |
+            v1-phptests-vendor-${{ runner.os }}-php${{ matrix.php-version }}-${{ github.ref_name }}-
+            v1-phptests-vendor-${{ runner.os }}-php${{ matrix.php-version }}-
+
+      - name: Install Composer dependencies
+        id: install
+        if: steps.gate.outputs.run == 'true' && steps.deps-cache.outputs.cache-hit != 'true'
+        env:
+          TARGET_DIR: ${{ inputs.target }}
+          INSTALL_ARGS: ${{ inputs.composer-install-args }}
+          COMPOSER_AUTH: ${{ secrets.github-token != '' && format('{{"github-oauth":{{"github.com":"{0}"}}}}', secrets.github-token) || '' }}
+        run: |
+          set -euo pipefail
+          cd "$TARGET_DIR"
+          # shellcheck disable=SC2086
+          composer install $INSTALL_ARGS
+
+      - name: Save Composer dependencies
+        if: steps.install.outcome == 'success' && !(env.HAS_GITHUB_TOKEN == 'true' && github.event.repository.private == false)
+        uses: actions/cache/save@v6
+        with:
+          path: ${{ inputs.target }}/vendor
+          key: ${{ steps.deps-cache.outputs.cache-primary-key }}
+
+      - name: Run pre-test command
+        if: steps.gate.outputs.run == 'true' && inputs.pre-test-command != ''
+        env:
+          TARGET_DIR: ${{ inputs.target }}
+          CMD: ${{ inputs.pre-test-command }}
+        run: |
+          set -euo pipefail
+          cd "$TARGET_DIR"
+          bash -eo pipefail -c "$CMD"
+
+      - name: Set up slic for PHP ${{ matrix.php-version }}
+        if: steps.gate.outputs.run == 'true'
+        uses: $/.github/actions/setup-slic
+        with:
+          target: ${{ inputs.target }}
+          ref: ${{ inputs.slic-ref }}
+          php-version: ${{ matrix.php-version }}
+          host-php-version: ${{ matrix.php-version }}
+          wp-version: ${{ inputs.wp-version }}
+          composer-cache: 'false'
+          slic-debug: ${{ inputs.debug && 'true' || 'false' }}
+
+      - name: Run batched Codeception suites
+        if: steps.gate.outputs.run == 'true'
+        uses: $/.github/actions/run-slic-suites
+        with:
+          suites: ${{ matrix.bin.suites }}
+          target: ${{ inputs.target }}
+          suite-args: ${{ inputs.suite-args }}
+          debug: ${{ inputs.debug && 'true' || 'false' }}
+          fail-fast: ${{ inputs.fail-fast && 'true' || 'false' }}
+          upload-output-on-failure: 'true'

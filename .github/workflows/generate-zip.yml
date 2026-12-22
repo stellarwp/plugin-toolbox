@@ -1,0 +1,278 @@
+name: Generate Zip
+
+# Builds a QA or production plugin zip on manual dispatch or human PR approval, and marks any
+# existing PR zip comment as outdated on pull_request synchronize — with zero `set_vars` gate job
+# and bot approvals filtered out.
+#
+# A reusable workflow. A plugin repository calls it from a thin workflow of its own; copy
+# templates/workflows/generate-zip.yml.
+#
+# Run it locally: `pup build && pup check --dev && pup i18n && pup package "$(pup get-version --dev)"`
+
+on:
+  workflow_call:
+    inputs:
+      ref:
+        description: 'Git ref (branch, tag, or commit) to build on workflow_dispatch. Empty defaults to the PR head or current ref.'
+        required: false
+        type: string
+        default: ''
+      production:
+        description: '`yes` for a production build; `no` for a QA build.'
+        required: false
+        type: string
+        default: 'no'
+      prerelease:
+        description: 'Pre-release label for QA builds (`dev`, `alpha`, `beta`, `rc`).'
+        required: false
+        type: string
+        default: 'dev'
+      sequence:
+        description: 'Optional sequence number for numbered QA builds.'
+        required: false
+        type: string
+        default: ''
+      expected-version:
+        description: 'Optional expected version verified before building.'
+        required: false
+        type: string
+        default: ''
+      php-version:
+        description: 'PHP version used to build and package the plugin.'
+        required: false
+        type: string
+        default: '7.4'
+      php-extensions:
+        description: 'PHP extensions setup-php installs, comma-separated.'
+        required: false
+        type: string
+        default: 'mbstring, intl, gd'
+      after-build:
+        description: 'Optional bash commands run between `pup build` and `pup package`.'
+        required: false
+        type: string
+        default: ''
+      pup-version:
+        description: 'Pup release to use (`latest` or a pinned release).'
+        required: false
+        type: string
+        default: 'latest'
+      slack-channel:
+        description: 'Optional Slack channel ID to notify.'
+        required: false
+        type: string
+        default: ''
+      slack-thread:
+        description: 'Optional Slack thread timestamp to notify.'
+        required: false
+        type: string
+        default: ''
+      comment-marker:
+        description: 'Hidden HTML marker identifying the PR zip comment.'
+        required: false
+        type: string
+        default: '<!-- zip-link -->'
+      download-url-base:
+        description: 'Base URL for public bucket download links (zip filename is appended).'
+        required: false
+        type: string
+        default: 'https://evnt.is/test.zip?file='
+      runs-on:
+        description: 'Runner label, for example `blacksmith-4vcpu-ubuntu-2404` for large builds.'
+        required: false
+        type: string
+        default: blacksmith-2vcpu-ubuntu-2404
+    secrets:
+      github-token:
+        description: 'Token for PR comments and private Composer/GitHub packages.'
+        required: false
+      node-auth-token:
+        description: 'Token for private npm / GitHub Packages registries.'
+        required: false
+      s3-bucket:
+        description: 'S3 bucket name for zip uploads. Leave empty to skip S3.'
+        required: false
+      s3-access-key-id:
+        description: 'S3 access key ID.'
+        required: false
+      s3-secret-access-key:
+        description: 'S3 secret access key.'
+        required: false
+      s3-region:
+        description: 'S3 region.'
+        required: false
+      s3-endpoint:
+        description: 'S3 endpoint URL.'
+        required: false
+      slack-secret:
+        description: 'Secret for the Slack packaging notification endpoint.'
+        required: false
+
+jobs:
+  invalidate:
+    name: Mark zip link outdated
+    if: github.event_name == 'pull_request' && github.event.action == 'synchronize'
+    runs-on: ${{ inputs.runs-on }}
+    timeout-minutes: 5
+    permissions:
+      contents: read
+      pull-requests: write
+    steps:
+      - name: Find existing zip comment
+        id: find
+        uses: $/.github/actions/pr-comment
+        with:
+          operation: find
+          marker: ${{ inputs.comment-marker }}
+          token: ${{ secrets.github-token || github.token }}
+
+      - name: Mark existing zip comment as outdated
+        if: steps.find.outputs.result == 'found'
+        uses: $/.github/actions/pr-comment
+        with:
+          operation: update
+          comment-id: ${{ steps.find.outputs.comment-id }}
+          marker: ${{ inputs.comment-marker }}
+          token: ${{ secrets.github-token || github.token }}
+          body: |
+            The zip link is outdated. It will be generated again when the pull request is approved.
+
+            If you need the zip file, run the Generate Zip workflow manually or request it via Slack: `bot package ${{ github.event.pull_request.head.ref }} for ${{ github.event.repository.name }}`
+
+  zip:
+    name: Build Zip
+    if: >-
+      github.event_name == 'workflow_dispatch' ||
+      (
+        github.event_name == 'pull_request_review' &&
+        github.event.action == 'submitted' &&
+        github.event.review.state == 'approved' &&
+        github.event.review.user.type != 'Bot'
+      )
+    runs-on: ${{ inputs.runs-on }}
+    timeout-minutes: 25
+    env:
+      S3_CONFIGURED: ${{ secrets.s3-bucket != '' }}
+      SLACK_CONFIGURED: ${{ secrets.slack-secret != '' }}
+      NPM_AUTH_CONFIGURED: ${{ secrets.node-auth-token != '' }}
+      PRODUCTION: ${{ github.event_name == 'workflow_dispatch' && inputs.production || 'no' }}
+      TARGET_REF: ${{ inputs.ref != '' && inputs.ref || (github.event.pull_request.head.ref != '' && github.event.pull_request.head.ref || github.ref) }}
+    permissions:
+      contents: read
+      pull-requests: write
+    steps:
+      - name: Check out target ref
+        uses: actions/checkout@v7
+        with:
+          ref: ${{ env.TARGET_REF }}
+          fetch-depth: ${{ env.PRODUCTION == 'yes' && 0 || 1 }}
+          persist-credentials: false
+
+      - name: Check for .nvmrc
+        id: node-check
+        run: echo "nvmrc=$([ -f .nvmrc ] && echo true || echo false)" >> "$GITHUB_OUTPUT"
+
+      - name: Set up Node
+        if: steps.node-check.outputs.nvmrc == 'true'
+        uses: actions/setup-node@v6
+        with:
+          node-version-file: .nvmrc
+
+      - name: Authenticate npm against GitHub Packages
+        if: env.NPM_AUTH_CONFIGURED == 'true'
+        env:
+          NODE_AUTH_TOKEN: ${{ secrets.node-auth-token }}
+        run: echo "//npm.pkg.github.com/:_authToken=${NODE_AUTH_TOKEN}" >> ~/.npmrc
+
+      - name: Set up Bun
+        uses: oven-sh/setup-bun@v2
+
+      - name: Set up PHP
+        uses: shivammathur/setup-php@v2
+        env:
+          use_builds_cache: ${{ startsWith(runner.name, 'blacksmith-') && 'true' || '' }}
+        with:
+          php-version: ${{ inputs.php-version }}
+          extensions: ${{ inputs.php-extensions }}
+          coverage: none
+          tools: composer:v2
+
+      - name: Resolve zip name and version
+        id: name
+        uses: $/.github/actions/zip-name
+        with:
+          production: ${{ env.PRODUCTION }}
+          prerelease: ${{ inputs.prerelease }}
+          sequence: ${{ inputs.sequence }}
+          expected-version: ${{ inputs.expected-version }}
+          pup-version: ${{ inputs.pup-version }}
+          token: ${{ secrets.github-token || github.token }}
+
+      - name: Build and package zip
+        id: build
+        uses: $/.github/actions/release-zip
+        with:
+          version: ${{ steps.name.outputs.version }}
+          production: ${{ env.PRODUCTION }}
+          after-build: ${{ inputs.after-build }}
+          pup-version: ${{ steps.name.outputs.pup-release }}
+          token: ${{ secrets.github-token || github.token }}
+        env:
+          COMPOSER_AUTH: ${{ secrets.github-token != '' && format('{{"github-oauth":{{"github.com":"{0}"}}}}', secrets.github-token) || '' }}
+          NODE_AUTH_TOKEN: ${{ secrets.node-auth-token }}
+          BUN_AUTH_TOKEN: ${{ secrets.node-auth-token }}
+
+      - name: Upload zip artifact
+        id: artifact
+        uses: actions/upload-artifact@v7
+        with:
+          path: ${{ steps.build.outputs.zip-path }}
+          archive: false
+          retention-days: 30
+
+      - name: Upload zip to S3
+        id: s3-upload
+        if: env.S3_CONFIGURED == 'true'
+        env:
+          ZIP_PATH: ${{ steps.build.outputs.zip-path }}
+          ZIP_FILE: ${{ steps.name.outputs.zip-name }}.zip
+          AWS_ACCESS_KEY_ID: ${{ secrets.s3-access-key-id }}
+          AWS_SECRET_ACCESS_KEY: ${{ secrets.s3-secret-access-key }}
+          AWS_DEFAULT_REGION: ${{ secrets.s3-region }}
+          S3_BUCKET: ${{ secrets.s3-bucket }}
+          S3_ENDPOINT: ${{ secrets.s3-endpoint }}
+        run: |
+          set -euo pipefail
+          endpoint_args=()
+          if [ -n "$S3_ENDPOINT" ]; then
+            endpoint_args=(--endpoint-url "$S3_ENDPOINT")
+          fi
+          aws s3 cp "$ZIP_PATH" "s3://${S3_BUCKET}/${ZIP_FILE}" --acl public-read "${endpoint_args[@]}"
+
+      - name: Post zip link on pull request
+        if: github.event.pull_request.number != '' && env.S3_CONFIGURED == 'true'
+        uses: $/.github/actions/pr-comment
+        with:
+          operation: upsert
+          marker: ${{ inputs.comment-marker }}
+          issue-number: ${{ github.event.pull_request.number }}
+          token: ${{ secrets.github-token || github.token }}
+          body: |
+            [![Download ${{ env.PRODUCTION == 'yes' && 'Final ' || '' }}ZIP](https://img.shields.io/badge/Download_${{ env.PRODUCTION == 'yes' && 'Final-' || '' }}ZIP-${{ env.PRODUCTION == 'yes' && 'success' || 'blue' }})](${{ inputs.download-url-base }}${{ steps.name.outputs.zip-name }}.zip)
+
+      - name: Notify Slack
+        if: env.SLACK_CONFIGURED == 'true' && inputs.slack-channel != '' && inputs.slack-thread != ''
+        continue-on-error: true
+        env:
+          CHANNEL: ${{ inputs.slack-channel }}
+          THREAD: ${{ inputs.slack-thread }}
+          FILE: ${{ steps.name.outputs.zip-name }}.zip
+          SECRET: ${{ secrets.slack-secret }}
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+        run: |
+          curl -fsS -G https://utility.theeventscalendar.com/slack-message.php \
+            --data-urlencode "channel=$CHANNEL" \
+            --data-urlencode "thread=$THREAD" \
+            --data-urlencode "file=$FILE" \
+            --data-urlencode "secret=$SECRET" \
+            --data-urlencode "url=$RUN_URL"

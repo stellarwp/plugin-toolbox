@@ -1,0 +1,38 @@
+name: Code Standards
+
+# Runs PHP and frontend/docs coding standards in two jobs through the shared workflow in
+# stellarwp/plugin-toolbox/.github/workflows/code-standards.yml.
+#
+# Run it locally: `composer phpcs`, `bun run cspell-full`, `bun run lint-docs`
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+  pull_request:
+    types:
+      - opened
+      - ready_for_review
+      - reopened
+      - synchronize
+
+concurrency:
+  group: code-standards-${{ github.event.pull_request.number || github.run_id }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+jobs:
+  standards:
+    permissions:
+      contents: read
+      pull-requests: read
+    uses: stellarwp/plugin-toolbox/.github/workflows/code-standards.yml@main
+    with:
+      php-version: '7.4'
+      skip-draft-prefixes: |
+        release/
+        bucket/
+    secrets:
+      github-token: ${{ secrets.GH_BOT_TOKEN }}
