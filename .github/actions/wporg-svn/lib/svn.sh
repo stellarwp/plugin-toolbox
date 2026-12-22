@@ -89,7 +89,7 @@ require_tools() {
 		command -v "$tool" >/dev/null 2>&1 ||
 			fail "missing required tool: $tool (on Ubuntu: sudo apt-get install -y subversion)"
 	done
-	python3 -c 'import sys; sys.exit(sys.version_info < (3, 8))' || fail "Python 3.8 or newer is required"
+	bun --version >/dev/null 2>&1 || fail "Bun is required"
 	case $(svn --version --quiet) in
 		1.[0-9].*) fail "Subversion 1.10 or newer is required for --password-from-stdin" ;;
 	esac
@@ -103,7 +103,7 @@ validate_slug() {
 }
 
 validate_version() {
-	python3 "$LIB_DIR/release.py" version "${WPORG_VERSION:-}" ||
+	bun "$LIB_DIR/release.ts" version "${WPORG_VERSION:-}" ||
 		fail "version must be numeric dot-separated digits, like 1.2.3"
 	VERSION=$WPORG_VERSION
 }
@@ -189,13 +189,13 @@ snapshot() {
 # REPLY = dir, file or absent: NAME inside DIR_URL at REV.
 svn_kind() {
 	svn_read list --xml -r "$3" -- "$1@$3"
-	REPLY=$(python3 "$LIB_DIR/svnxml.py" kind "$2" <"$WORK/out")
+	REPLY=$(bun "$LIB_DIR/svnxml.ts" kind "$2" <"$WORK/out")
 }
 
 # REPLY = every entry name inside DIR_URL at REV, one per line.
 svn_names() {
 	svn_read list --xml -r "$2" -- "$1@$2"
-	REPLY=$(python3 "$LIB_DIR/svnxml.py" names <"$WORK/out")
+	REPLY=$(bun "$LIB_DIR/svnxml.ts" names <"$WORK/out")
 }
 
 # REPLY = the last revision that changed URL, as of REV.
@@ -213,7 +213,7 @@ svn_cat() {
 # Stop when anything at URL (recursively) sets a content-transforming property.
 check_props() {
 	svn_read proplist -R --xml -r "$2" -- "$1@$2"
-	python3 "$LIB_DIR/svnxml.py" check-props <"$WORK/out" ||
+	bun "$LIB_DIR/svnxml.ts" check-props <"$WORK/out" ||
 		fail "$3 has SVN properties that change file contents; an exact release cannot keep them"
 }
 

@@ -36,6 +36,13 @@ runs:
         ZIP_URL: ${{ inputs.zip-url }}
         PASSWORD: ${{ inputs.wporg-password }}
       run: printf '%s\n' "$ZIP_URL" "$PASSWORD" | while IFS= read -r line; do [ -z "$line" ] || { line=${line//%/%25}; echo "::add-mask::${line//$'\r'/%0D}"; }; done
+    - name: Check for Bun
+      id: check-bun
+      shell: bash
+      run: echo "installed=$(command -v bun >/dev/null 2>&1 && echo true || echo false)" >> "$GITHUB_OUTPUT"
+    - name: Set up Bun
+      if: steps.check-bun.outputs.installed != 'true'
+      uses: oven-sh/setup-bun@v2
     - id: release
       shell: bash
       env:

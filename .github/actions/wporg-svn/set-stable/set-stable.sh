@@ -6,7 +6,7 @@ ACTION_NAME="wporg-svn set-stable"
 # shellcheck source=SCRIPTDIR/../lib/svn.sh
 . "${BASH_SOURCE[0]%/*}/../lib/svn.sh"
 
-require_tools svn svnmucc python3 cmp
+require_tools svn svnmucc bun cmp
 validate_slug
 validate_version
 validate_expected_revision
@@ -28,7 +28,7 @@ check_props "$BASE/tags/$VERSION/readme.txt" "$R" "tags/$VERSION/readme.txt"
 check_props "$BASE/trunk/readme.txt" "$R" "trunk/readme.txt"
 svn_cat "$BASE/tags/$VERSION/readme.txt" "$R" "$WORK/release-readme.txt"
 svn_cat "$BASE/trunk/readme.txt" "$R" "$WORK/trunk-readme.txt"
-STABLE=$(python3 "$LIB_DIR/release.py" stable-tag "$WORK/release-readme.txt")
+STABLE=$(bun "$LIB_DIR/release.ts" stable-tag "$WORK/release-readme.txt")
 [ "$STABLE" = "$VERSION" ] || fail "the Stable Tag in tags/$VERSION/readme.txt is not $VERSION"
 
 if cmp -s "$WORK/release-readme.txt" "$WORK/trunk-readme.txt"; then
