@@ -134,4 +134,17 @@ describe('runCacheKey', () => {
 
     assert.deepEqual(outputs, { key: '', 'pup-release': '' })
   })
+
+  it('bounds the pup lookup with a timeout', async () => {
+    let signal
+    await run('latest', async (url, options) => {
+      if (url.includes('stellarwp/pup')) {
+        signal = options.signal
+      }
+
+      return latest('2.0.0')(url)
+    })
+
+    assert.ok(signal instanceof AbortSignal)
+  })
 })

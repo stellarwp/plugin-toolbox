@@ -1473,7 +1473,7 @@ async function runCacheKey({ core, env, fetch: request = fetch }) {
       ? await resolvePupRelease({
           version: validatePupVersion(env.CACHE_PUP_VERSION),
           token: env.CACHE_TOKEN || '',
-          fetchImpl: request,
+          fetchImpl: (url, options) => request(url, { ...options, signal: AbortSignal.timeout(10000) }),
         })
       : ''
     key = cacheKey({
