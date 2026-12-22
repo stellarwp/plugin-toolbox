@@ -240,7 +240,7 @@ build and check inputs, and this repository's CI files. Only an exact match is u
 target branch is built and checked as before. That happens when the push run is still going, was
 canceled or failed, when the entry expired (GitHub removes caches not used for 7 days), or when a new
 release came out. The caller has to run on `push` to the target branch for there to be anything to
-reuse. Manual runs and `strict` mode do not use the cache.
+reuse. Manual runs, `strict` mode and a pup build with `pup-version: latest` do not use the cache.
 
 ## The check name
 

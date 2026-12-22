@@ -305,12 +305,14 @@ jobs:
 
       # With no baseline file, a push saves its results and a pull request reuses the ones of its
       # target commit. The key covers that commit and everything else that can change the results.
-      # A manual run and strict mode do not use the cache.
+      # A manual run and strict mode do not use the cache. Nor does a pup build with pup-version
+      # "latest": the key would not change with a new pup release.
       - name: Name the cached results
         id: cache-key
         if: >-
           ${{ (github.event_name == 'push' || github.event_name == 'pull_request') && inputs.mode != 'strict'
-          && inputs.head-ref == '' && inputs.base-ref == '' && hashFiles('source/.plugin-check-baseline.json') == '' }}
+          && inputs.head-ref == '' && inputs.base-ref == '' && (inputs.build-command != '' || inputs.pup-version != 'latest')
+          && hashFiles('source/.plugin-check-baseline.json') == '' }}
         continue-on-error: true
         uses: $/.github/actions/plugin-check-report/cache-key
         with:
