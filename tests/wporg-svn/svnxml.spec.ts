@@ -71,8 +71,12 @@ describe("wporg-svn svnxml", () => {
       "<lists><list><entry kind='file'><name>&toString;</name></entry></list></lists>",
       "<lists><list><entry kind='file'><name>&#0;</name></entry></list></lists>",
       "<diff><paths>\0</paths></diff>",
+      "<diff><paths>bad]]></paths></diff>",
+      "<diff><!-- bad -- comment --><paths></paths></diff>",
+      "<diff><!-- bad ---><paths></paths></diff>",
+      "<? ?><diff><paths></paths></diff>",
     ]) {
-      const res = execXml(["check-props"], bad);
+      const res = execXml(["diff-empty"], bad);
       expect(res.code).toBe(3);
       expect(res.err).toContain("unreadable svn XML");
       expect(() => parseXml(bad)).toThrow(XmlParseError);

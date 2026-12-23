@@ -82,8 +82,9 @@ function sameBytes(a: string, b: string): boolean {
   const bufA = Buffer.allocUnsafe(Math.min(chunkSize, statA.size));
   const bufB = Buffer.allocUnsafe(Math.min(chunkSize, statB.size));
   const fdA = fs.openSync(a, "r");
-  const fdB = fs.openSync(b, "r");
+  let fdB: number | null = null;
   try {
+    fdB = fs.openSync(b, "r");
     let offset = 0;
     while (offset < statA.size) {
       const readA = fs.readSync(fdA, bufA, 0, bufA.length, offset);
@@ -96,7 +97,7 @@ function sameBytes(a: string, b: string): boolean {
     return true;
   } finally {
     fs.closeSync(fdA);
-    fs.closeSync(fdB);
+    if (fdB !== null) fs.closeSync(fdB);
   }
 }
 

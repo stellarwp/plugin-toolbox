@@ -231,6 +231,22 @@ describe("wporg-svn archive", () => {
     expect(fs.readdirSync(dest)).toEqual([]);
   });
 
+  test("rejects central directory with both entry count and cdSize reduced to hide a trailing file", () => {
+    writeZip(zipPath, { ...PLUGIN, "style.css": "body{}" });
+    const blob = Buffer.from(fs.readFileSync(zipPath));
+    const eocd = blob.lastIndexOf(Buffer.from("PK\x05\x06", "latin1"));
+    expect(eocd).toBeGreaterThan(-1);
+    const cdOffset = blob.readUInt32LE(eocd + 16);
+    const thirdHeader = blob.lastIndexOf(Buffer.from("PK\x01\x02", "latin1"), eocd);
+    expect(thirdHeader).toBeGreaterThan(cdOffset);
+    blob.writeUInt16LE(2, eocd + 8);
+    blob.writeUInt16LE(2, eocd + 10);
+    blob.writeUInt32LE(thirdHeader - cdOffset, eocd + 12);
+    fs.writeFileSync(zipPath, blob);
+    expect(() => extract(zipPath, dest)).toThrow(/malformed/);
+    expect(fs.readdirSync(dest)).toEqual([]);
+  });
+
   test("rejects mismatched local and central directory filenames", () => {
     writeZip(zipPath, { ...PLUGIN, "main.php": "<?php echo 1;" });
     const blob = Buffer.from(fs.readFileSync(zipPath));

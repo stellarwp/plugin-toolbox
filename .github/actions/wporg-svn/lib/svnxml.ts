@@ -101,17 +101,38 @@ export function parseXml(input: string): XmlNode {
     }
   }
 
+  function skipComment(): void {
+    const end = src.indexOf("-->", pos + 4);
+    if (end === -1) throw new XmlParseError("unterminated comment");
+    const body = src.slice(pos + 4, end);
+    if (body.includes("--") || body.endsWith("-")) {
+      throw new XmlParseError("malformed comment");
+    }
+    pos = end + 3;
+  }
+
+  function skipPI(): void {
+    pos += 2;
+    readName();
+    if (pos < len && !src.startsWith("?>", pos)) {
+      const beforeWs = pos;
+      skipWs();
+      if (pos === beforeWs) {
+        throw new XmlParseError("malformed processing instruction");
+      }
+    }
+    const end = src.indexOf("?>", pos);
+    if (end === -1) throw new XmlParseError("unterminated processing instruction");
+    pos = end + 2;
+  }
+
   function skipMisc(): void {
     while (pos < len) {
       skipWs();
       if (src.startsWith("<?", pos)) {
-        const end = src.indexOf("?>", pos + 2);
-        if (end === -1) throw new XmlParseError("unterminated processing instruction");
-        pos = end + 2;
+        skipPI();
       } else if (src.startsWith("<!--", pos)) {
-        const end = src.indexOf("-->", pos + 4);
-        if (end === -1) throw new XmlParseError("unterminated comment");
-        pos = end + 3;
+        skipComment();
       } else if (src.startsWith("<!DOCTYPE", pos)) {
         const end = src.indexOf(">", pos + 9);
         if (end === -1) throw new XmlParseError("unterminated DOCTYPE");
@@ -138,7 +159,7 @@ export function parseXml(input: string): XmlNode {
     if (src[pos] !== "<") throw new XmlParseError("expected '<'");
     pos++;
     const tag = readName();
-    const attrs: Record<string, string> = {};
+    const attrs: Record<string, string> = Object.create(null);
 
     while (pos < len) {
       const beforeWs = pos;
@@ -190,24 +211,23 @@ export function parseXml(input: string): XmlNode {
         return { tag, attrs, children, text: textParts.join("") };
       }
       if (src.startsWith("<!--", pos)) {
-        const end = src.indexOf("-->", pos + 4);
-        if (end === -1) throw new XmlParseError("unterminated comment");
-        pos = end + 3;
+        skipComment();
       } else if (src.startsWith("<![CDATA[", pos)) {
         const end = src.indexOf("]]>", pos + 9);
         if (end === -1) throw new XmlParseError("unterminated CDATA");
         textParts.push(src.slice(pos + 9, end));
         pos = end + 3;
       } else if (src.startsWith("<?", pos)) {
-        const end = src.indexOf("?>", pos + 2);
-        if (end === -1) throw new XmlParseError("unterminated processing instruction");
-        pos = end + 2;
+        skipPI();
       } else if (src[pos] === "<") {
         children.push(parseElement());
       } else {
         const nextLt = src.indexOf("<", pos);
         if (nextLt === -1) throw new XmlParseError(`unclosed tag <${tag}>`);
         const rawText = src.slice(pos, nextLt);
+        if (rawText.includes("]]>")) {
+          throw new XmlParseError("illegal ']]>' in character data");
+        }
         textParts.push(decodeEntities(rawText));
         pos = nextLt;
       }
@@ -258,6 +278,16 @@ const USAGE = `Usage:
   svnxml.ts diff-empty    exit 0 when \`svn diff --summarize --xml\` lists nothing
 `;
 
+function isValidCliArgs(argv: string[]): boolean {
+  const [command = "", ...args] = argv;
+  return (
+    (command === "kind" && args.length === 1) ||
+    (command === "names" && args.length === 0) ||
+    (command === "check-props" && args.length === 0) ||
+    (command === "diff-empty" && args.length === 0)
+  );
+}
+
 export function runSvnXml(
   argv: string[],
   xmlInput: string,
@@ -265,13 +295,8 @@ export function runSvnXml(
   writeErr: (s: string) => void = (s) => process.stderr.write(s),
 ): number {
   const [command = "", ...args] = argv;
-  const valid =
-    (command === "kind" && args.length === 1) ||
-    (command === "names" && args.length === 0) ||
-    (command === "check-props" && args.length === 0) ||
-    (command === "diff-empty" && args.length === 0);
 
-  if (!valid) {
+  if (!isValidCliArgs(argv)) {
     writeErr(USAGE);
     return 2;
   }
@@ -326,6 +351,11 @@ export function runSvnXml(
 }
 
 if (import.meta.main) {
+  const argv = process.argv.slice(2);
+  if (!isValidCliArgs(argv)) {
+    process.stderr.write(USAGE);
+    process.exit(2);
+  }
   let xmlInput: string;
   try {
     const raw = await Bun.stdin.bytes();
@@ -334,5 +364,5 @@ if (import.meta.main) {
     process.stderr.write("error: unreadable svn XML\n");
     process.exit(3);
   }
-  process.exit(runSvnXml(process.argv.slice(2), xmlInput));
+  process.exit(runSvnXml(argv, xmlInput));
 }

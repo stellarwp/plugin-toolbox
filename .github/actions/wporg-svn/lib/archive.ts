@@ -93,6 +93,7 @@ function parseZipDirectory(buf: Buffer, maxEntries: number): ZipEntry[] {
   let entryCount = buf.readUInt16LE(eocd + 10);
   let cdSize = buf.readUInt32LE(eocd + 12);
   let cdOffset = buf.readUInt32LE(eocd + 16);
+  let expectedCdEnd = eocd;
 
   if (entryCount === 0xffff || cdSize === 0xffffffff || cdOffset === 0xffffffff) {
     const loc = eocd - 20;
@@ -100,19 +101,39 @@ function parseZipDirectory(buf: Buffer, maxEntries: number): ZipEntry[] {
       throw new ArchiveError("the archive is malformed");
     }
     const z64Offset = readUInt64LE(buf, loc + 8);
-    if (z64Offset + 56 > buf.length || buf.readUInt32LE(z64Offset) !== SIG_ZIP64_EOCD) {
+    if (z64Offset + 56 > loc || buf.readUInt32LE(z64Offset) !== SIG_ZIP64_EOCD) {
+      throw new ArchiveError("the archive is malformed");
+    }
+    const z64RecordSize = readUInt64LE(buf, z64Offset + 4);
+    if (z64RecordSize < 44 || z64Offset + 12 + z64RecordSize !== loc) {
       throw new ArchiveError("the archive is malformed");
     }
     entryCount = readUInt64LE(buf, z64Offset + 32);
     cdSize = readUInt64LE(buf, z64Offset + 40);
     cdOffset = readUInt64LE(buf, z64Offset + 48);
+    expectedCdEnd = z64Offset;
+  } else if (eocd >= 20 && buf.readUInt32LE(eocd - 20) === SIG_ZIP64_LOCATOR) {
+    const loc = eocd - 20;
+    const z64Offset = readUInt64LE(buf, loc + 8);
+    if (z64Offset + 56 <= loc && buf.readUInt32LE(z64Offset) === SIG_ZIP64_EOCD) {
+      const z64RecordSize = readUInt64LE(buf, z64Offset + 4);
+      if (
+        z64RecordSize >= 44 &&
+        z64Offset + 12 + z64RecordSize === loc &&
+        readUInt64LE(buf, z64Offset + 32) === entryCount &&
+        readUInt64LE(buf, z64Offset + 40) === cdSize &&
+        readUInt64LE(buf, z64Offset + 48) === cdOffset
+      ) {
+        expectedCdEnd = z64Offset;
+      }
+    }
   }
 
   if (entryCount > maxEntries) {
     throw new ArchiveError(`the archive has more than ${maxEntries} entries`);
   }
 
-  if (cdOffset + cdSize > buf.length) {
+  if (cdOffset + cdSize !== expectedCdEnd) {
     throw new ArchiveError("the archive is malformed");
   }
 
