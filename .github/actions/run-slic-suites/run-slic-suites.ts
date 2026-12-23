@@ -195,18 +195,17 @@ export function resolveSafeOutputDir(
   const realRunnerTemp = fs.realpathSync(runnerTemp);
   const realProject = projectPath ? fs.realpathSync(projectPath) : null;
 
+  let candidate: string;
   if (!customOutputPath) {
     if (!realProject) {
       throw new Error("Slic did not report the project path. Supply `output-path` for test output and JUnit staging.");
     }
-    const defaultOut = path.join(realProject, "tests", "_output");
-    assertNoSymlinkBetween(realProject, defaultOut, "output-path");
-    return { dir: defaultOut, root: realProject };
+    candidate = path.join(realProject, "tests", "_output");
+  } else {
+    candidate = path.isAbsolute(customOutputPath)
+      ? path.resolve(customOutputPath)
+      : path.resolve(realWorkspace, customOutputPath);
   }
-
-  const candidate = path.isAbsolute(customOutputPath)
-    ? path.resolve(customOutputPath)
-    : path.resolve(realWorkspace, customOutputPath);
 
   if (realProject && (candidate === realProject || isSubpath(candidate, realProject))) {
     throw new Error(`Refusing to clear unsafe output-path (cannot be project root or an ancestor of it): ${candidate}`);
@@ -591,7 +590,7 @@ export function runBatch(
             fs.constants.O_WRONLY | fs.constants.O_CREAT | fs.constants.O_EXCL | (fs.constants.O_NOFOLLOW ?? 0);
           let createdRestore = false;
           try {
-            const fd = fs.openSync(restoreHostPath, exclusiveFlags, 0o600);
+            const fd = fs.openSync(restoreHostPath, exclusiveFlags, 0o644);
             createdRestore = true;
             try {
               fs.writeFileSync(fd, fs.readFileSync(privateSnapshotPath));

@@ -363,9 +363,12 @@ esac
     expect(() => resolveSafeOutputDir(srcDir, projectDir, tmp, tmp)).toThrow(/non-output directory/);
     expect(() => runQuiet({ RUNNER_TEMP: tmp, INPUT_OUTPUT_PATH: srcDir })).toThrow(/non-output directory/);
     expect(fs.existsSync(appFile)).toBe(true);
-    // Outermost trusted ancestor (tmp) is returned as validation root so project symlink swaps are caught
-    const validTarget = resolveSafeOutputDir(outputDir, projectDir, tmp, tmp);
-    expect(validTarget.root).toBe(fs.realpathSync(tmp));
+    // Outermost trusted ancestor (tmp) is returned as validation root for both explicit and default output-path
+    const explicitTarget = resolveSafeOutputDir(outputDir, projectDir, tmp, tmp);
+    const defaultTarget = resolveSafeOutputDir("", projectDir, tmp, tmp);
+    expect(explicitTarget.root).toBe(fs.realpathSync(tmp));
+    expect(defaultTarget.root).toBe(fs.realpathSync(tmp));
+    expect(defaultTarget.dir).toBe(explicitTarget.dir);
   });
 
   test("preserves baseline DB snapshot outside wp-content even if a suite deletes wp-content/*.sql", () => {

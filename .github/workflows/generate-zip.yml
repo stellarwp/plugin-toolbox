@@ -177,9 +177,10 @@ jobs:
               issue_number,
               per_page: 100,
             })
+            const normalizedOwner = ownerLogin.toLowerCase()
             const existing = comments.find(
               (c) =>
-                c.user?.login === ownerLogin &&
+                String(c.user?.login || '').toLowerCase() === normalizedOwner &&
                 String(c.body || '').split(/\r?\n/, 1)[0].trim() === marker,
             )
             if (!existing) {
@@ -408,9 +409,10 @@ jobs:
               issue_number,
               per_page: 100,
             })
+            const normalizedOwner = ownerLogin.toLowerCase()
             const existing = comments.find(
               (c) =>
-                c.user?.login === ownerLogin &&
+                String(c.user?.login || '').toLowerCase() === normalizedOwner &&
                 String(c.body || '').split(/\r?\n/, 1)[0].trim() === marker,
             )
 

@@ -645,6 +645,30 @@ describe("Phase 1 reusable workflows and templates", () => {
     expect(appTokenRes.updated.length).toBe(1);
     expect(appTokenRes.updated[0].comment_id).toBe(50);
 
+    // Explicit comment-author override matches case-insensitively in both post and invalidate scripts
+    const casePostRes = await runCommentScript(postScript, {
+      env: { ...postEnv, COMMENT_AUTHOR: "stellar-bot" },
+      liveHeadSha: "aaa1111",
+      comments: [{ id: 51, user: { login: "Stellar-Bot" }, body: "<!-- zip-link -->\nold" }],
+    });
+    expect(casePostRes.created).toEqual([]);
+    expect(casePostRes.updated.length).toBe(1);
+    expect(casePostRes.updated[0].comment_id).toBe(51);
+
+    const caseInvRes = await runCommentScript(invalidateScript, {
+      env: {
+        COMMENT_MARKER: "<!-- zip-link -->",
+        COMMENT_AUTHOR: "stellar-bot",
+        USING_CUSTOM_TOKEN: "true",
+        HEAD_REF: "feat/x",
+        REPO_NAME: "demo",
+      },
+      liveHeadSha: "bbb2222",
+      comments: [{ id: 51, user: { login: "Stellar-Bot" }, body: "<!-- zip-link -->\n<!-- zip-sha:aaa1111 -->\nlink" }],
+    });
+    expect(caseInvRes.updated.length).toBe(1);
+    expect(caseInvRes.updated[0].comment_id).toBe(51);
+
     // Custom token whose author cannot be resolved fails clearly instead of assuming github-actions[bot]
     await expect(
       runCommentScript(postScript, {
