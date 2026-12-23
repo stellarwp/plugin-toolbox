@@ -1,0 +1,219 @@
+name: PHP Compatibility
+
+# Runs PHPCompatibility across every configured PHP version and verifies composer.json's minimum
+# PHP constraint against vendor/composer/platform_check.php in a single 2vcpu job.
+#
+# A reusable workflow. A plugin repository calls it from a thin workflow of its own; copy
+# templates/workflows/php-compatibility.yml.
+#
+# Run it locally: `composer compatibility:php-7.4 && composer compatibility:php-8.3`
+
+on:
+  workflow_call:
+    inputs:
+      php-version:
+        description: 'PHP version used to install Composer dependencies and run PHPCS.'
+        required: false
+        type: string
+        default: '7.4'
+      php-extensions:
+        description: 'PHP extensions setup-php installs, comma-separated.'
+        required: false
+        type: string
+        default: 'mbstring, intl, gd'
+      target-php-versions:
+        description: 'Comma- or newline-separated PHP versions to check compatibility against.'
+        required: false
+        type: string
+        default: '7.4,8.3'
+      command-template:
+        description: 'Command run for each version; `{version}` is replaced with the target PHP version.'
+        required: false
+        type: string
+        default: 'composer compatibility:php-{version}'
+      phpcompatibility-version:
+        description: 'Composer constraint for phpcompatibility/php-compatibility.'
+        required: false
+        type: string
+        default: 'dev-develop'
+      check-min-php-platform:
+        description: 'Verify composer.json require.php matches vendor/composer/platform_check.php (exits 1 on mismatch).'
+        required: false
+        type: boolean
+        default: true
+      dependency-cache-paths:
+        description: 'Directories cached between runs, one per line.'
+        required: false
+        type: string
+        default: vendor
+      post-install-command:
+        description: 'Optional bash run after `composer install` on cache miss.'
+        required: false
+        type: string
+        default: ''
+      runs-on:
+        description: 'Runner label, for example `ubuntu-latest`.'
+        required: false
+        type: string
+        default: blacksmith-2vcpu-ubuntu-2404
+      changed-files:
+        description: >-
+          Globs, one per line. A pull request runs compatibility checks only when it changes a file
+          one of them matches. An empty string (`''`) always runs.
+        required: false
+        type: string
+        default: |
+          *.php
+          *composer.json
+          *composer.lock
+      skip-draft-prefixes:
+        description: 'Branch prefixes, one per line, whose draft pull requests skip this check.'
+        required: false
+        type: string
+        default: ''
+    secrets:
+      github-token:
+        description: 'Token for private Composer packages. Empty uses no extra Composer auth.'
+        required: false
+
+jobs:
+  php-compatibility:
+    name: PHP Compatibility
+    runs-on: ${{ inputs.runs-on }}
+    timeout-minutes: 20
+    env:
+      HAS_GITHUB_TOKEN: ${{ secrets.github-token != '' }}
+    permissions:
+      contents: read
+      pull-requests: read
+    steps:
+      - name: Check whether this is a draft to skip
+        id: draft
+        uses: $/.github/actions/skip-drafts
+        with:
+          prefixes: ${{ inputs.skip-draft-prefixes }}
+
+      - name: Check the files the pull request changes
+        id: changes
+        if: steps.draft.outputs.skip != 'true'
+        uses: $/.github/actions/changed-files
+        with:
+          changed-files: ${{ inputs.changed-files }}
+
+      - name: Check out the repository
+        if: steps.changes.outputs.changed == 'true'
+        uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+
+      - name: Set up PHP
+        if: steps.changes.outputs.changed == 'true'
+        uses: shivammathur/setup-php@v2
+        env:
+          use_builds_cache: ${{ startsWith(runner.name, 'blacksmith-') && 'true' || '' }}
+        with:
+          php-version: ${{ inputs.php-version }}
+          extensions: ${{ inputs.php-extensions }}
+          coverage: none
+          tools: composer:v2
+
+      - name: Hash Composer files
+        id: deps-hash
+        if: steps.changes.outputs.changed == 'true'
+        env:
+          POST_INSTALL_COMMAND: ${{ inputs.post-install-command }}
+        run: |
+          set -euo pipefail
+          hash=$(
+            {
+              git ls-files -z -- composer.json composer.lock | sort -z | xargs -0 -r sha256sum
+              printf 'post-install=%s\n' "$POST_INSTALL_COMMAND"
+            } | sha256sum | cut -d' ' -f1
+          )
+          echo "hash=$hash" >> "$GITHUB_OUTPUT"
+
+      - name: Restore production Composer dependencies
+        id: deps-cache
+        if: steps.changes.outputs.changed == 'true'
+        uses: actions/cache/restore@v6
+        with:
+          path: ${{ inputs.dependency-cache-paths }}
+          key: v1-compat-vendor-${{ runner.os }}-php${{ inputs.php-version }}-${{ github.ref_name }}-${{ steps.deps-hash.outputs.hash }}
+          restore-keys: |
+            v1-compat-vendor-${{ runner.os }}-php${{ inputs.php-version }}-${{ github.ref_name }}-
+            v1-compat-vendor-${{ runner.os }}-php${{ inputs.php-version }}-
+
+      - name: Install production Composer dependencies
+        id: install
+        if: steps.changes.outputs.changed == 'true' && steps.deps-cache.outputs.cache-hit != 'true'
+        env:
+          POST_INSTALL_COMMAND: ${{ inputs.post-install-command }}
+          COMPOSER_AUTH: ${{ secrets.github-token != '' && format('{{"github-oauth":{{"github.com":"{0}"}}}}', secrets.github-token) || '' }}
+        run: |
+          set -euo pipefail
+          composer install --no-dev --no-interaction --no-progress --optimize-autoloader
+          if [ -n "$POST_INSTALL_COMMAND" ]; then
+            bash -eo pipefail -c "$POST_INSTALL_COMMAND"
+          fi
+
+      - name: Save production Composer dependencies
+        if: steps.install.outcome == 'success' && !(env.HAS_GITHUB_TOKEN == 'true' && github.event.repository.private == false)
+        uses: actions/cache/save@v6
+        with:
+          path: ${{ inputs.dependency-cache-paths }}
+          key: ${{ steps.deps-cache.outputs.cache-primary-key }}
+
+      - name: Restore isolated PHPCS and PHPCompatibility tools cache
+        id: phpcompat-cache
+        if: steps.changes.outputs.changed == 'true'
+        uses: actions/cache/restore@v6
+        with:
+          path: ${{ runner.temp }}/phpcompat-tools/vendor
+          key: v3-phpcompat-${{ runner.os }}-php${{ inputs.php-version }}-${{ inputs.phpcompatibility-version }}
+
+      - name: Install PHPCS and PHPCompatibility in an isolated directory
+        id: install-phpcompat
+        if: steps.changes.outputs.changed == 'true' && steps.phpcompat-cache.outputs.cache-hit != 'true'
+        env:
+          PHPCOMPAT_VERSION: ${{ inputs.phpcompatibility-version }}
+          TOOLS_DIR: ${{ runner.temp }}/phpcompat-tools
+        run: |
+          set -euo pipefail
+          mkdir -p "$TOOLS_DIR"
+          cd "$TOOLS_DIR"
+          composer init --no-interaction --name=ci/phpcompat-tools --stability=dev
+          composer config --no-plugins allow-plugins.dealerdirect/phpcodesniffer-composer-installer true
+          composer require --no-interaction --no-progress \
+            squizlabs/php_codesniffer \
+            dealerdirect/phpcodesniffer-composer-installer \
+            "phpcompatibility/php-compatibility:${PHPCOMPAT_VERSION}"
+
+      - name: Save isolated PHPCS and PHPCompatibility tools cache
+        if: steps.install-phpcompat.outcome == 'success'
+        uses: actions/cache/save@v6
+        with:
+          path: ${{ runner.temp }}/phpcompat-tools/vendor
+          key: ${{ steps.phpcompat-cache.outputs.cache-primary-key }}
+
+      - name: Expose isolated PHPCS binary on PATH
+        if: steps.changes.outputs.changed == 'true'
+        run: echo "${RUNNER_TEMP}/phpcompat-tools/vendor/bin" >> "$GITHUB_PATH"
+
+      - name: Run PHP compatibility checks
+        if: steps.changes.outputs.changed == 'true'
+        env:
+          TARGET_VERSIONS: ${{ inputs.target-php-versions }}
+          COMMAND_TEMPLATE: ${{ inputs.command-template }}
+        run: |
+          set -euo pipefail
+          versions=$(printf '%s\n' "$TARGET_VERSIONS" | tr ',' '\n' | sed 's/^[[:space:]]*//;s/[[:space:]]*$//' | grep -v '^$')
+          while IFS= read -r ver; do
+            echo "::group::PHP Compatibility (PHP $ver)"
+            cmd="${COMMAND_TEMPLATE//\{version\}/$ver}"
+            bash -eo pipefail -c "$cmd" </dev/null
+            echo "::endgroup::"
+          done <<< "$versions"
+
+      - name: Check minimum PHP platform against composer.json
+        if: steps.changes.outputs.changed == 'true' && inputs.check-min-php-platform
+        uses: $/.github/actions/check-min-php-platform

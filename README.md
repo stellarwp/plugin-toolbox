@@ -8,11 +8,27 @@ This file is the README and the build plan. Until Phase 2 ships, anything under 
 
 ## Slic actions
 
-Use [setup-slic](.github/actions/setup-slic/) to provision the stack and
-[run-slic-suite](.github/actions/run-slic-suite/) to run Codeception tests. Playwright jobs can call
-Slic directly after setup. Persistent runners should finish with
+Use [setup-slic](.github/actions/setup-slic/) to provision the stack,
+[run-slic-suite](.github/actions/run-slic-suite/) to run a single Codeception suite, or
+[run-slic-suites](.github/actions/run-slic-suites/) to run multiple suites sequentially on one
+booted stack with clean database and `mu-plugins` isolation and `1x` JUnit staging. Playwright jobs
+can call Slic directly after setup. Persistent runners should finish with
 [cleanup-slic](.github/actions/cleanup-slic/). The setup guide includes a complete workflow and
 examples for different checkout layouts.
+
+## Reusable workflows
+
+Copy the matching thin caller template from `templates/workflows/` into your plugin repository's
+`.github/workflows/`:
+
+| Workflow | Caller template | What it does | Local command |
+|---|---|---|---|
+| [`phpstan.yml`](.github/workflows/phpstan.yml) | [`templates/workflows/phpstan.yml`](templates/workflows/phpstan.yml) | Runs PHPStan with cached dependencies and result cache | `composer phpstan` |
+| [`php-compatibility.yml`](.github/workflows/php-compatibility.yml) | [`templates/workflows/php-compatibility.yml`](templates/workflows/php-compatibility.yml) | Checks PHPCompatibility across configured PHP versions and verifies `composer.json` vs `vendor/composer/platform_check.php` | `composer compatibility:php-7.4 && composer compatibility:php-8.3` |
+| [`code-extra-validations.yml`](.github/workflows/code-extra-validations.yml) | [`templates/workflows/code-extra-validations.yml`](templates/workflows/code-extra-validations.yml) | Runs triggered validations (views PHPDoc, shellcheck, PHP packages, PHP test namespaces, changelog checks) in one job | `dev_scripts/validate-phpdoc-views.sh`, `shellcheck **/*.sh` |
+| [`code-standards.yml`](.github/workflows/code-standards.yml) | [`templates/workflows/code-standards.yml`](templates/workflows/code-standards.yml) | Runs PHP standards (`phpcs`, direct-access check, hardcoded labels) and frontend/docs standards (`cspell`, markdown, TypeScript, frontend lint) in two jobs | `composer phpcs`, `bun run cspell-full`, `bun run lint-docs` |
+| [`php-tests.yml`](.github/workflows/php-tests.yml) | [`templates/workflows/php-tests.yml`](templates/workflows/php-tests.yml) | Runs batched Codeception PHP suites on `2vcpu` via `download-plugins`, `setup-slic`, and `run-slic-suites` with configurable bins | `slic use <target> && slic run <suite>` |
+| [`generate-zip.yml`](.github/workflows/generate-zip.yml) | [`templates/workflows/generate-zip.yml`](templates/workflows/generate-zip.yml) | Builds QA/production zips on manual dispatch or human PR approval and invalidates prior PR zip comments on `synchronize` | `pup build && pup check --dev && pup i18n && pup package "$(pup get-version --dev)"` |
 
 ## Why
 
@@ -119,7 +135,7 @@ Three drawers in the toolbox. You can use any one without the others.
 
 | Layer | Lives in | What's in it |
 |---|---|---|
-| Composite actions | `.github/actions/` | Small single-purpose steps with no opinions: `setup-slic`, `setup-bun`, `setup-node`, `prepare-matrix`, `check-php-changes`, `smart-checkout`, `process-changelog`, `generate-pot`, `push-translations`, `zip-name`, `release-zip`, `linear-release`, `changed-files`, `skip-drafts`, `download-plugins` |
+| Composite actions | `.github/actions/` | Small single-purpose steps with no opinions: `setup-slic`, `run-slic-suite`, `run-slic-suites`, `cleanup-slic`, `changed-files`, `skip-drafts`, `download-plugins`, `pr-comment`, `zip-name`, `release-zip`, `release-prep`, `release-merge`, `release-publish`, `linear-release`, `herald-publish`, `analyze-hooks`, `generate-pot`, `push-translations`, `wporg-svn` |
 | Reusable workflows | `.github/workflows/` | Full jobs built from the actions (standards, analysis, tests, zip, release prep). Most repos will only touch this layer. |
 | File sync | `templates/` + `.github/sync.yml` | Files that must exist in the target repo, grouped by brand and repo type |
 
@@ -181,12 +197,13 @@ Each phase ends with something people can actually use.
 
 ### Phase 3: reusable workflows
 
-- [ ] `standards.yml`: phpcs, cspell, markdown, style lint. Inputs pick which run.
+- [x] `code-standards.yml`: phpcs, security check, hardcoded labels, cspell, markdown, TypeScript, and frontend lint in two `2vcpu` jobs.
 - [x] `phpstan.yml`: PHPStan, with its dependency and result caches.
-- [ ] `php-compatibility.yml`: the PHP compatibility matrix.
-- [ ] `tests.yml`: slic suites via `prepare-matrix`, with LD's cheap/expensive split. Review TEC's paused [#51](https://github.com/the-events-calendar/actions/pull/51) first so that work isn't lost.
-- [ ] `changelog.yml`: the changelogger check.
-- [ ] `zip.yml`: a `workflow_call` wrapper for the `zip-name` and `release-zip` actions, so the copies of `templates/workflows/zip.yml` become one `uses:` line. What LearnDash's version adds on top (the size comparison, the pull request comment) is brand policy and stays in its file.
+- [x] `php-compatibility.yml`: sequential PHPCompatibility matrix plus `platform_check.php` verification in one `2vcpu` job.
+- [x] `code-extra-validations.yml`: views, scripts, PHP packages, PHP test namespaces, and changelog validations in one `2vcpu` job.
+- [x] `php-tests.yml`: batched slic Codeception suites via `run-slic-suites` with configurable bins.
+- [x] `generate-zip.yml`: `workflow_call` wrapper for `zip-name`, `release-zip`, and PR zip comment invalidation without a `set_vars` gate job.
+- [ ] `changelog.yml`: standalone changelogger check.
 - [ ] `release-prep.yml`: a `workflow_call` wrapper for the `release-prep` action, plus the tested-up-to bump it does not do yet.
 - [ ] `release-tags.yml`: a `workflow_call` wrapper for the floating tag actions, so a repo gets a `uses:` instead of copying the workflow. The actions have to be referenced by full path, not `./`, because a relative path in a called workflow resolves against the caller.
 - [ ] Document each in `docs/continuous-integration.md` with its local command.

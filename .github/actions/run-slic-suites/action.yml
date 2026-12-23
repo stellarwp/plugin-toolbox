@@ -1,0 +1,96 @@
+# Runs multiple Codeception suites sequentially on one booted slic stack with clean between-suite
+# database and mu-plugins isolation, exact 1x JUnit staging, a step summary table, and per-suite
+# failure artifacts. Companion to .github/actions/setup-slic, which must run earlier in the job.
+name: Run slic suites
+description: Runs a batch of Codeception suites on one slic stack with isolation, JUnit deduplication, and summary reporting
+
+inputs:
+  suites:
+    description: >-
+      Comma- or newline-separated list of Codeception suites to run in order, e.g.
+      `integration,wpunit,snapshot`.
+    required: true
+  target:
+    description: >-
+      The slic target the suites belong to, e.g. sfwd-lms. Defaults to SLIC_TOOLBOX_TARGET exported
+      by setup-slic.
+    required: false
+    default: ''
+  suite-args:
+    description: 'Extra arguments appended to `slic run` for every suite, e.g. `--ext DotReporter`.'
+    required: false
+    default: ''
+  debug:
+    description: 'Add Codeception `--debug` output to every suite.'
+    required: false
+    default: 'false'
+  fail-fast:
+    description: >-
+      Stop immediately after the first failing suite when `true`. Defaults to `false` so every suite
+      reports in a single run.
+    required: false
+    default: 'false'
+  upload-output-on-failure:
+    description: 'Upload per-suite failure logs and test output as an artifact when any suite fails.'
+    required: false
+    default: 'true'
+  output-path:
+    description: >-
+      Custom test output directory, absolute or relative to the workspace. Defaults to
+      `tests/_output` inside the selected project directory.
+    required: false
+    default: ''
+  output-artifact-name:
+    description: >-
+      Custom artifact name for failure uploads. Defaults to a unique name containing target, PHP
+      version, job, matrix index, and run attempt.
+    required: false
+    default: ''
+
+outputs:
+  failed-suites:
+    description: 'Comma-separated list of failing suite names, or empty when every suite passed.'
+    value: ${{ steps.run.outputs.failed-suites }}
+  junit-dir:
+    description: 'Directory in RUNNER_TEMP holding per-suite `report.xml` files staged 1x.'
+    value: ${{ steps.run.outputs.junit-dir }}
+  failure-dir:
+    description: 'Directory in RUNNER_TEMP holding per-suite failure logs and `_output` snapshots.'
+    value: ${{ steps.run.outputs.failure-dir }}
+
+runs:
+  using: 'composite'
+  steps:
+    - name: Check for Bun
+      id: check-bun
+      shell: bash
+      run: echo "installed=$(command -v bun >/dev/null 2>&1 && echo true || echo false)" >> "$GITHUB_OUTPUT"
+
+    - name: Set up Bun
+      if: steps.check-bun.outputs.installed != 'true'
+      uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
+      with:
+        bun-version: '1.5.0'
+
+    - name: Run Codeception suites
+      id: run
+      shell: bash
+      env:
+        INPUT_SUITES: ${{ inputs.suites }}
+        INPUT_TARGET: ${{ inputs.target }}
+        INPUT_SUITE_ARGS: ${{ inputs.suite-args }}
+        INPUT_DEBUG: ${{ inputs.debug }}
+        INPUT_FAIL_FAST: ${{ inputs.fail-fast }}
+        INPUT_OUTPUT_PATH: ${{ inputs.output-path }}
+        INPUT_ARTIFACT_NAME: ${{ inputs.output-artifact-name }}
+        MATRIX_JOB_INDEX: ${{ strategy.job-index }}
+      run: bun --no-env-file --config=/dev/null "$GITHUB_ACTION_PATH/run-slic-suites.ts"
+
+    - name: Upload failed suite logs and test output
+      if: failure() && steps.run.outcome == 'failure' && steps.run.outputs.has-failures == 'true' && inputs.upload-output-on-failure == 'true'
+      uses: actions/upload-artifact@v7
+      with:
+        name: ${{ steps.run.outputs.artifact-name }}
+        path: ${{ steps.run.outputs.failure-dir }}
+        retention-days: 2
+        overwrite: true

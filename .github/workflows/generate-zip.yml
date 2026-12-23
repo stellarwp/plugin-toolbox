@@ -1,0 +1,463 @@
+name: Generate Zip
+
+# Builds a QA or production plugin zip on manual dispatch or human maintainer PR approval, and
+# marks any existing PR zip comment as outdated on pull_request synchronize — with zero `set_vars`
+# gate job and bot/external approvals filtered out.
+#
+# A reusable workflow. A plugin repository calls it from a thin workflow of its own; copy
+# templates/workflows/generate-zip.yml.
+#
+# Run it locally: `pup build && pup check --dev && pup i18n && pup package "$(pup get-version --dev)"`
+
+on:
+  workflow_call:
+    inputs:
+      ref:
+        description: 'Git ref (branch, tag, or commit) to build on workflow_dispatch. Empty defaults to the approved commit SHA or current ref.'
+        required: false
+        type: string
+        default: ''
+      production:
+        description: '`yes` for a production build; `no` for a QA build.'
+        required: false
+        type: string
+        default: 'no'
+      prerelease:
+        description: 'Pre-release label for QA builds (`dev`, `alpha`, `beta`, `rc`).'
+        required: false
+        type: string
+        default: 'dev'
+      sequence:
+        description: 'Optional sequence number for numbered QA builds.'
+        required: false
+        type: string
+        default: ''
+      expected-version:
+        description: 'Optional expected version verified before building.'
+        required: false
+        type: string
+        default: ''
+      php-version:
+        description: 'PHP version used to build and package the plugin.'
+        required: false
+        type: string
+        default: '7.4'
+      php-extensions:
+        description: 'PHP extensions setup-php installs, comma-separated.'
+        required: false
+        type: string
+        default: 'mbstring, intl, gd'
+      after-build:
+        description: 'Optional bash commands run between `pup build` and `pup package`.'
+        required: false
+        type: string
+        default: ''
+      pup-version:
+        description: 'Pup release to use (`latest` or a pinned release).'
+        required: false
+        type: string
+        default: 'latest'
+      slack-webhook-url:
+        description: 'Optional HTTPS endpoint receiving POST notifications with `channel`, `thread`, `file`, `secret`, and `url`.'
+        required: false
+        type: string
+        default: ''
+      slack-channel:
+        description: 'Optional Slack channel ID to notify.'
+        required: false
+        type: string
+        default: ''
+      slack-thread:
+        description: 'Optional Slack thread timestamp to notify.'
+        required: false
+        type: string
+        default: ''
+      comment-marker:
+        description: 'Hidden HTML marker identifying the PR zip comment.'
+        required: false
+        type: string
+        default: '<!-- zip-link -->'
+      comment-author:
+        description: 'Optional GitHub login expected to own the PR zip link comment; resolved automatically when empty.'
+        required: false
+        type: string
+        default: ''
+      download-url-base:
+        description: 'Base URL for public bucket download links (zip filename is appended).'
+        required: false
+        type: string
+        default: 'https://evnt.is/test.zip?file='
+      runs-on:
+        description: 'Runner label, for example `blacksmith-4vcpu-ubuntu-2404` for large builds.'
+        required: false
+        type: string
+        default: blacksmith-2vcpu-ubuntu-2404
+    secrets:
+      github-token:
+        description: 'Token for PR comments and private Composer/GitHub packages.'
+        required: false
+      node-auth-token:
+        description: 'Token for private npm / GitHub Packages registries.'
+        required: false
+      s3-bucket:
+        description: 'S3 bucket name for zip uploads. Leave empty to skip S3.'
+        required: false
+      s3-access-key-id:
+        description: 'S3 access key ID.'
+        required: false
+      s3-secret-access-key:
+        description: 'S3 secret access key.'
+        required: false
+      s3-region:
+        description: 'S3 region.'
+        required: false
+      s3-endpoint:
+        description: 'S3 endpoint URL.'
+        required: false
+      slack-secret:
+        description: 'Secret for the Slack packaging notification endpoint.'
+        required: false
+
+jobs:
+  invalidate:
+    name: Mark zip link outdated
+    if: github.event_name == 'pull_request' && github.event.action == 'synchronize'
+    runs-on: ${{ inputs.runs-on }}
+    timeout-minutes: 5
+    permissions:
+      contents: read
+      pull-requests: write
+    steps:
+      - name: Mark existing bot-owned zip comment as outdated
+        uses: actions/github-script@v9
+        env:
+          COMMENT_MARKER: ${{ inputs.comment-marker }}
+          COMMENT_AUTHOR: ${{ inputs.comment-author }}
+          USING_CUSTOM_TOKEN: ${{ secrets.github-token != '' }}
+          HEAD_REF: ${{ github.event.pull_request.head.ref }}
+          REPO_NAME: ${{ github.event.repository.name }}
+        with:
+          github-token: ${{ secrets.github-token || github.token }}
+          script: |
+            const rawMarker = process.env.COMMENT_MARKER || ''
+            const marker = rawMarker.trim()
+            if (!marker || /[\r\n]/.test(rawMarker)) {
+              throw new Error('comment-marker must be a single non-empty line')
+            }
+            const { owner, repo } = context.repo
+            const issue_number = context.payload.pull_request.number
+            let ownerLogin = (process.env.COMMENT_AUTHOR || '').trim()
+            if (!ownerLogin) {
+              try {
+                const { data: me } = await github.rest.users.getAuthenticated()
+                if (me?.login) ownerLogin = me.login
+              } catch {
+                // Installation tokens cannot call GET /user; try GraphQL viewer next.
+              }
+            }
+            if (!ownerLogin && typeof github.graphql === 'function') {
+              try {
+                const res = await github.graphql('{ viewer { login } }')
+                if (res?.viewer?.login) ownerLogin = res.viewer.login
+              } catch {
+                // Fall through to default built-in token identity check.
+              }
+            }
+            if (!ownerLogin) {
+              if (process.env.USING_CUSTOM_TOKEN === 'true') {
+                throw new Error('Could not resolve comment author for custom github-token; set comment-author explicitly.')
+              }
+              ownerLogin = 'github-actions[bot]'
+            }
+
+            const { data: pr } = await github.rest.pulls.get({ owner, repo, pull_number: issue_number })
+            const comments = await github.paginate(github.rest.issues.listComments, {
+              owner,
+              repo,
+              issue_number,
+              per_page: 100,
+            })
+            const normalizedOwner = ownerLogin.toLowerCase()
+            const existing = comments.find(
+              (c) =>
+                String(c.user?.login || '').toLowerCase() === normalizedOwner &&
+                String(c.body || '').split(/\r?\n/, 1)[0].trim() === marker,
+            )
+            if (!existing) {
+              core.info('No bot-owned zip comment found to invalidate.')
+              return
+            }
+
+            const shaMatch = /<!--\s*zip-sha:([0-9a-f]{7,64})\s*-->/i.exec(existing.body || '')
+            if (shaMatch && shaMatch[1] === pr.head.sha) {
+              core.notice(`Skipping invalidation: bot-owned zip comment already matches current head ${pr.head.sha}.`)
+              return
+            }
+
+            const body = [
+              marker,
+              `<!-- zip-outdated-for:${pr.head.sha} -->`,
+              'The zip link is outdated. It will be generated again when the pull request is approved.',
+              '',
+              `If you need the zip file, run the Generate Zip workflow manually or request it via Slack: \`bot package ${process.env.HEAD_REF} for ${process.env.REPO_NAME}\``,
+            ].join('\n')
+            await github.rest.issues.updateComment({ owner, repo, comment_id: existing.id, body })
+
+  zip:
+    name: Build Zip
+    if: >-
+      github.event_name == 'workflow_dispatch' ||
+      (
+        github.event_name == 'pull_request_review' &&
+        github.event.action == 'submitted' &&
+        github.event.review.state == 'approved' &&
+        github.event.review.user.type != 'Bot' &&
+        contains(fromJSON('["OWNER","MEMBER","COLLABORATOR"]'), github.event.review.author_association) &&
+        github.event.pull_request.head.repo.full_name == github.repository
+      )
+    runs-on: ${{ inputs.runs-on }}
+    timeout-minutes: 25
+    env:
+      S3_CONFIGURED: ${{ secrets.s3-bucket != '' }}
+      SLACK_CONFIGURED: ${{ secrets.slack-secret != '' }}
+      NPM_AUTH_CONFIGURED: ${{ secrets.node-auth-token != '' }}
+      PRODUCTION: ${{ github.event_name == 'workflow_dispatch' && inputs.production || 'no' }}
+      TARGET_REF: ${{ github.event_name == 'pull_request_review' && (github.event.review.commit_id || github.event.pull_request.head.sha) || (inputs.ref != '' && inputs.ref || github.ref) }}
+    permissions:
+      contents: read
+      pull-requests: write
+    steps:
+      - name: Verify reviewer has write permission
+        id: reviewer-auth
+        if: github.event_name == 'pull_request_review'
+        uses: actions/github-script@v9
+        with:
+          github-token: ${{ secrets.github-token || github.token }}
+          script: |
+            const username = context.payload.review?.user?.login
+            if (!username) {
+              core.setOutput('authorized', 'false')
+              return
+            }
+            const { data } = await github.rest.repos.getCollaboratorPermissionLevel({
+              owner: context.repo.owner,
+              repo: context.repo.repo,
+              username,
+            })
+            const allowed = ['admin', 'maintain', 'write'].includes(data.permission)
+            if (!allowed) {
+              core.notice(`Skipping zip build: reviewer @${username} has '${data.permission}' permission (requires write, maintain, or admin).`)
+            }
+            core.setOutput('authorized', String(allowed))
+
+      - name: Check out target ref
+        if: github.event_name != 'pull_request_review' || steps.reviewer-auth.outputs.authorized == 'true'
+        uses: actions/checkout@v7
+        with:
+          ref: ${{ env.TARGET_REF }}
+          fetch-depth: ${{ env.PRODUCTION == 'yes' && '0' || '1' }}
+          persist-credentials: false
+
+      - name: Check for .nvmrc
+        id: node-check
+        if: github.event_name != 'pull_request_review' || steps.reviewer-auth.outputs.authorized == 'true'
+        run: echo "nvmrc=$([ -f .nvmrc ] && echo true || echo false)" >> "$GITHUB_OUTPUT"
+
+      - name: Set up Node
+        if: (github.event_name != 'pull_request_review' || steps.reviewer-auth.outputs.authorized == 'true') && steps.node-check.outputs.nvmrc == 'true'
+        uses: actions/setup-node@v6
+        with:
+          node-version-file: .nvmrc
+
+      - name: Configure temporary npmrc for GitHub Packages
+        if: (github.event_name != 'pull_request_review' || steps.reviewer-auth.outputs.authorized == 'true') && env.NPM_AUTH_CONFIGURED == 'true'
+        run: |
+          set -euo pipefail
+          npmrc="${RUNNER_TEMP}/zip-auth.npmrc"
+          umask 077
+          cat <<'EOF' > "$npmrc"
+          //npm.pkg.github.com/:_authToken=${NODE_AUTH_TOKEN}
+          EOF
+          echo "NPM_CONFIG_USERCONFIG=${npmrc}" >> "$GITHUB_ENV"
+
+      - name: Set up Bun
+        if: github.event_name != 'pull_request_review' || steps.reviewer-auth.outputs.authorized == 'true'
+        uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
+        with:
+          bun-version: '1.5.0'
+
+      - name: Set up PHP
+        if: github.event_name != 'pull_request_review' || steps.reviewer-auth.outputs.authorized == 'true'
+        uses: shivammathur/setup-php@eb7c497e18156a6bbabfef1d3a82760b9eda3962 # 2.40.0
+        env:
+          use_builds_cache: ${{ startsWith(runner.name, 'blacksmith-') && 'true' || '' }}
+        with:
+          php-version: ${{ inputs.php-version }}
+          extensions: ${{ inputs.php-extensions }}
+          coverage: none
+          tools: composer:v2
+
+      - name: Resolve zip name and version
+        id: name
+        if: github.event_name != 'pull_request_review' || steps.reviewer-auth.outputs.authorized == 'true'
+        uses: $/.github/actions/zip-name
+        with:
+          production: ${{ env.PRODUCTION }}
+          prerelease: ${{ inputs.prerelease }}
+          sequence: ${{ inputs.sequence }}
+          expected-version: ${{ inputs.expected-version }}
+          pup-version: ${{ inputs.pup-version }}
+          token: ${{ secrets.github-token || github.token }}
+
+      - name: Build and package zip
+        id: build
+        if: github.event_name != 'pull_request_review' || steps.reviewer-auth.outputs.authorized == 'true'
+        uses: $/.github/actions/release-zip
+        with:
+          version: ${{ steps.name.outputs.version }}
+          production: ${{ env.PRODUCTION }}
+          after-build: ${{ inputs.after-build }}
+          pup-version: ${{ steps.name.outputs.pup-release }}
+          token: ${{ secrets.github-token || github.token }}
+        env:
+          COMPOSER_AUTH: ${{ secrets.github-token != '' && format('{{"github-oauth":{{"github.com":"{0}"}}}}', secrets.github-token) || '' }}
+          NODE_AUTH_TOKEN: ${{ secrets.node-auth-token }}
+          BUN_AUTH_TOKEN: ${{ secrets.node-auth-token }}
+
+      - name: Upload zip artifact
+        id: artifact
+        if: steps.build.outcome == 'success'
+        uses: actions/upload-artifact@v7
+        with:
+          path: ${{ steps.build.outputs.zip-path }}
+          archive: false
+          retention-days: 30
+
+      - name: Upload zip to S3
+        id: s3-upload
+        if: steps.build.outcome == 'success' && env.S3_CONFIGURED == 'true'
+        env:
+          ZIP_PATH: ${{ steps.build.outputs.zip-path }}
+          ZIP_FILE: ${{ steps.name.outputs.zip-name }}.zip
+          AWS_ACCESS_KEY_ID: ${{ secrets.s3-access-key-id }}
+          AWS_SECRET_ACCESS_KEY: ${{ secrets.s3-secret-access-key }}
+          AWS_DEFAULT_REGION: ${{ secrets.s3-region }}
+          S3_BUCKET: ${{ secrets.s3-bucket }}
+          S3_ENDPOINT: ${{ secrets.s3-endpoint }}
+        run: |
+          set -euo pipefail
+          endpoint_args=()
+          if [ -n "$S3_ENDPOINT" ]; then
+            endpoint_args=(--endpoint-url "$S3_ENDPOINT")
+          fi
+          aws s3 cp "$ZIP_PATH" "s3://${S3_BUCKET}/${ZIP_FILE}" --acl public-read "${endpoint_args[@]}"
+
+      - name: Post zip link on pull request
+        if: steps.build.outcome == 'success' && github.event.pull_request.number != '' && env.S3_CONFIGURED == 'true'
+        uses: actions/github-script@v9
+        env:
+          BUILT_SHA: ${{ env.TARGET_REF }}
+          COMMENT_MARKER: ${{ inputs.comment-marker }}
+          COMMENT_AUTHOR: ${{ inputs.comment-author }}
+          USING_CUSTOM_TOKEN: ${{ secrets.github-token != '' }}
+          DOWNLOAD_URL_BASE: ${{ inputs.download-url-base }}
+          ZIP_NAME: ${{ steps.name.outputs.zip-name }}
+        with:
+          github-token: ${{ secrets.github-token || github.token }}
+          script: |
+            const rawMarker = process.env.COMMENT_MARKER || ''
+            const marker = rawMarker.trim()
+            if (!marker || /[\r\n]/.test(rawMarker)) {
+              throw new Error('comment-marker must be a single non-empty line')
+            }
+            const { owner, repo } = context.repo
+            const issue_number = context.payload.pull_request.number
+            const builtSha = process.env.BUILT_SHA
+            const { data: pr } = await github.rest.pulls.get({ owner, repo, pull_number: issue_number })
+            if (pr.head.sha !== builtSha) {
+              core.notice(`Skipping PR zip comment: head moved from ${builtSha} to ${pr.head.sha}.`)
+              return
+            }
+
+            let ownerLogin = (process.env.COMMENT_AUTHOR || '').trim()
+            if (!ownerLogin) {
+              try {
+                const { data: me } = await github.rest.users.getAuthenticated()
+                if (me?.login) ownerLogin = me.login
+              } catch {
+                // Installation tokens cannot call GET /user; try GraphQL viewer next.
+              }
+            }
+            if (!ownerLogin && typeof github.graphql === 'function') {
+              try {
+                const res = await github.graphql('{ viewer { login } }')
+                if (res?.viewer?.login) ownerLogin = res.viewer.login
+              } catch {
+                // Fall through to default built-in token identity check.
+              }
+            }
+            if (!ownerLogin) {
+              if (process.env.USING_CUSTOM_TOKEN === 'true') {
+                throw new Error('Could not resolve comment author for custom github-token; set comment-author explicitly.')
+              }
+              ownerLogin = 'github-actions[bot]'
+            }
+
+            const comments = await github.paginate(github.rest.issues.listComments, {
+              owner,
+              repo,
+              issue_number,
+              per_page: 100,
+            })
+            const normalizedOwner = ownerLogin.toLowerCase()
+            const existing = comments.find(
+              (c) =>
+                String(c.user?.login || '').toLowerCase() === normalizedOwner &&
+                String(c.body || '').split(/\r?\n/, 1)[0].trim() === marker,
+            )
+
+            const isProd = process.env.PRODUCTION === 'yes'
+            const label = isProd ? 'Download Final ZIP' : 'Download ZIP'
+            const badge = isProd ? 'Download_Final-ZIP-success' : 'Download_ZIP-blue'
+            const url = `${process.env.DOWNLOAD_URL_BASE}${process.env.ZIP_NAME}.zip`
+            const body = [
+              marker,
+              `<!-- zip-sha:${builtSha} -->`,
+              `[![${label}](https://img.shields.io/badge/${badge})](${url})`,
+            ].join('\n')
+
+            if (existing) {
+              await github.rest.issues.updateComment({ owner, repo, comment_id: existing.id, body })
+            } else {
+              await github.rest.issues.createComment({ owner, repo, issue_number, body })
+            }
+
+      - name: Notify Slack
+        if: steps.build.outcome == 'success' && env.SLACK_CONFIGURED == 'true' && inputs.slack-webhook-url != '' && inputs.slack-channel != '' && inputs.slack-thread != ''
+        continue-on-error: true
+        env:
+          WEBHOOK_URL: ${{ inputs.slack-webhook-url }}
+          CHANNEL: ${{ inputs.slack-channel }}
+          THREAD: ${{ inputs.slack-thread }}
+          FILE: ${{ steps.name.outputs.zip-name }}.zip
+          SECRET: ${{ secrets.slack-secret }}
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+        run: |
+          set -euo pipefail
+          case "$WEBHOOK_URL" in
+            https://*) ;;
+            *)
+              echo "::error::slack-webhook-url must use https://."
+              exit 1
+              ;;
+          esac
+          curl -q -fsS --proto '=https' --proto-redir '=https' -X POST "$WEBHOOK_URL" \
+            --data-urlencode "channel=$CHANNEL" \
+            --data-urlencode "thread=$THREAD" \
+            --data-urlencode "file=$FILE" \
+            --data-urlencode "secret=$SECRET" \
+            --data-urlencode "url=$RUN_URL"
+
+      - name: Clean up temporary npmrc
+        if: always() && env.NPM_AUTH_CONFIGURED == 'true'
+        run: rm -f "${RUNNER_TEMP}/zip-auth.npmrc"

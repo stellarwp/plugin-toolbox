@@ -79,6 +79,15 @@ trap on_exit EXIT
 trap 'exit 130' INT
 trap 'exit 143' TERM
 
+# Run a wporg-svn TypeScript helper without loading workspace .env or bunfig.toml.
+run_bun() {
+	if [ -n "$WORK" ] && [ -d "$WORK/svn-config" ]; then
+		(cd "$WORK/svn-config" && exec bun --no-env-file --config=/dev/null "$@")
+	else
+		(cd "$LIB_DIR" && exec bun --no-env-file --config=/dev/null "$@")
+	fi
+}
+
 # Usage: require_tools TOOL... (each script names everything it runs)
 require_tools() {
 	if [ -n "${RUNNER_OS:-}" ] && [ "$RUNNER_OS" != Linux ]; then
@@ -89,7 +98,8 @@ require_tools() {
 		command -v "$tool" >/dev/null 2>&1 ||
 			fail "missing required tool: $tool (on Ubuntu: sudo apt-get install -y subversion)"
 	done
-	python3 -c 'import sys; sys.exit(sys.version_info < (3, 8))' || fail "Python 3.8 or newer is required"
+	run_bun -e 'const z = require("node:zlib"); process.exit(typeof z.crc32 === "function" ? 0 : 1)' >/dev/null 2>&1 ||
+		fail "Bun 1.2 or newer (with --no-env-file and node:zlib crc32 support) is required"
 	case $(svn --version --quiet) in
 		1.[0-9].*) fail "Subversion 1.10 or newer is required for --password-from-stdin" ;;
 	esac
@@ -103,7 +113,7 @@ validate_slug() {
 }
 
 validate_version() {
-	python3 "$LIB_DIR/release.py" version "${WPORG_VERSION:-}" ||
+	run_bun "$LIB_DIR/release.ts" version "${WPORG_VERSION:-}" ||
 		fail "version must be numeric dot-separated digits, like 1.2.3"
 	VERSION=$WPORG_VERSION
 }
@@ -144,6 +154,7 @@ prepare() {
 	fi
 	BASE="$root/$SLUG"
 	WORK=$(mktemp -d "${tmp%/}/wporg-svn.XXXXXXXX")
+	WORK=$(cd "$WORK" && pwd -P)
 	mkdir "$WORK/svn-config"
 	printf '[auth]\npassword-stores =\n[miscellany]\nenable-auto-props = no\n' >"$WORK/svn-config/config"
 	# Bulk updates: one streamed response per checkout or export instead of one
@@ -189,13 +200,13 @@ snapshot() {
 # REPLY = dir, file or absent: NAME inside DIR_URL at REV.
 svn_kind() {
 	svn_read list --xml -r "$3" -- "$1@$3"
-	REPLY=$(python3 "$LIB_DIR/svnxml.py" kind "$2" <"$WORK/out")
+	REPLY=$(run_bun "$LIB_DIR/svnxml.ts" kind "$2" <"$WORK/out")
 }
 
 # REPLY = every entry name inside DIR_URL at REV, one per line.
 svn_names() {
 	svn_read list --xml -r "$2" -- "$1@$2"
-	REPLY=$(python3 "$LIB_DIR/svnxml.py" names <"$WORK/out")
+	REPLY=$(run_bun "$LIB_DIR/svnxml.ts" names <"$WORK/out")
 }
 
 # REPLY = the last revision that changed URL, as of REV.
@@ -213,7 +224,7 @@ svn_cat() {
 # Stop when anything at URL (recursively) sets a content-transforming property.
 check_props() {
 	svn_read proplist -R --xml -r "$2" -- "$1@$2"
-	python3 "$LIB_DIR/svnxml.py" check-props <"$WORK/out" ||
+	run_bun "$LIB_DIR/svnxml.ts" check-props <"$WORK/out" ||
 		fail "$3 has SVN properties that change file contents; an exact release cannot keep them"
 }
 

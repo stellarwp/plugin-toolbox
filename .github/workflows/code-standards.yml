@@ -1,0 +1,530 @@
+name: Code Standards
+
+# Runs PHP and frontend/docs coding standards in at most two 2vcpu jobs, each gated by a single
+# inline multi-group changed-files check with zero checkout when skipped:
+#   - php-standards: phpcs + security-check + hardcoded-labels-check sharing one setup-php + vendor/
+#   - frontend-docs-standards: cspell + markdown-lint + typescript-check + frontend-lint sharing
+#     one setup-bun + cached node_modules
+#
+# A reusable workflow. A plugin repository calls it from a thin workflow of its own; copy
+# templates/workflows/code-standards.yml.
+#
+# Run it locally: `composer phpcs`, `bun run cspell-full`, `bun run lint-docs`
+
+on:
+  workflow_call:
+    inputs:
+      php-version:
+        description: 'PHP version for PHP coding standards.'
+        required: false
+        type: string
+        default: '7.4'
+      php-extensions:
+        description: 'PHP extensions setup-php installs, comma-separated.'
+        required: false
+        type: string
+        default: 'mbstring, intl, gd'
+      dependency-cache-paths:
+        description: 'Composer dependency directories cached between runs, one per line.'
+        required: false
+        type: string
+        default: vendor
+      post-install-command:
+        description: 'Optional bash run after `composer install` on cache miss.'
+        required: false
+        type: string
+        default: ''
+      runs-on:
+        description: 'Runner label for php-standards, for example `ubuntu-latest`.'
+        required: false
+        type: string
+        default: blacksmith-2vcpu-ubuntu-2404
+      frontend-runs-on:
+        description: 'Runner label for frontend-docs-standards.'
+        required: false
+        type: string
+        default: blacksmith-2vcpu-ubuntu-2404
+      skip-draft-prefixes:
+        description: 'Branch prefixes, one per line, whose draft pull requests skip standards checks.'
+        required: false
+        type: string
+        default: ''
+      phpcs-command:
+        description: 'Full PHPCS command run on push/dispatch. Empty string disables PHPCS.'
+        required: false
+        type: string
+        default: 'composer phpcs'
+      phpcs-ci-command:
+        description: 'Partial PHPCS command run on PRs (receives `origin/<base-ref>`). Empty falls back to phpcs-command.'
+        required: false
+        type: string
+        default: 'composer phpcs-ci'
+      security-check-command:
+        description: 'Command checking direct PHP file access. Empty string disables the check.'
+        required: false
+        type: string
+        default: 'dev_scripts/legacy/direct-file-access.sh'
+      hardcoded-labels-command:
+        description: 'Command checking hardcoded labels. Empty string disables the check.'
+        required: false
+        type: string
+        default: ''
+      cspell-full-command:
+        description: 'Full spell check command run on push/dispatch. Empty string disables cspell.'
+        required: false
+        type: string
+        default: 'bun run cspell-full'
+      cspell-changed-command:
+        description: 'Spell check command prefix for PR changed files. Empty falls back to cspell-full-command.'
+        required: false
+        type: string
+        default: 'bun run cspell-cmd'
+      markdown-lint-command:
+        description: 'Markdown lint command. Empty string disables markdown lint.'
+        required: false
+        type: string
+        default: 'bun run lint-docs'
+      typescript-check-command:
+        description: 'TypeScript check command. Empty string disables TypeScript check.'
+        required: false
+        type: string
+        default: ''
+      frontend-install-command:
+        description: 'Extra install step run before frontend lint (e.g. `bun run install-sub-deps`).'
+        required: false
+        type: string
+        default: ''
+      frontend-lint-command:
+        description: 'Frontend lint command. Empty string disables frontend lint.'
+        required: false
+        type: string
+        default: ''
+      frontend-needs-php:
+        description: 'Set true when frontend-lint-command invokes composer or PHP.'
+        required: false
+        type: boolean
+        default: false
+    secrets:
+      github-token:
+        description: 'Token for private Composer packages. Empty uses no extra Composer auth.'
+        required: false
+
+jobs:
+  php-standards:
+    name: PHP Standards
+    runs-on: ${{ inputs.runs-on }}
+    timeout-minutes: 20
+    env:
+      HAS_GITHUB_TOKEN: ${{ secrets.github-token != '' }}
+    permissions:
+      contents: read
+      pull-requests: read
+    steps:
+      - name: Check whether this is a draft to skip
+        id: draft
+        uses: $/.github/actions/skip-drafts
+        with:
+          prefixes: ${{ inputs.skip-draft-prefixes }}
+
+      - name: Check PHP standard file groups
+        id: changes
+        if: steps.draft.outputs.skip != 'true'
+        uses: $/.github/actions/changed-files
+        with:
+          groups: |
+            php:
+              - *.php
+              - *phpcs.xml*
+              - *composer.json
+              - *composer.lock
+            hardcoded-labels:
+              - *.php
+              - *.js
+              - *.css
+              - *.scss
+
+      - name: Plan PHP standard steps
+        id: plan
+        if: steps.draft.outputs.skip != 'true'
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          GROUPS_JSON: ${{ steps.changes.outputs.groups }}
+          PHPCS_CMD: ${{ inputs.phpcs-command }}
+          PHPCS_CI_CMD: ${{ inputs.phpcs-ci-command }}
+          SECURITY_CMD: ${{ inputs.security-check-command }}
+          LABELS_CMD: ${{ inputs.hardcoded-labels-command }}
+        run: |
+          set -euo pipefail
+          if ! command -v jq >/dev/null 2>&1; then
+            echo "::error::jq is required to evaluate changed-files groups."
+            exit 1
+          fi
+          if ! jq -e '. as $g | ($g | type) == "object" and all(["php","hardcoded-labels"][]; ($g[.] | type) == "boolean")' <<< "$GROUPS_JSON" >/dev/null 2>&1; then
+            echo "::error::Invalid or incomplete changed-files groups JSON: ${GROUPS_JSON}"
+            exit 1
+          fi
+          group_on() {
+            [ "$(jq -r --arg k "$1" '.[$k]' <<< "$GROUPS_JSON")" = "true" ]
+          }
+
+          run_phpcs=false
+          if [ -n "$PHPCS_CMD" ] && group_on php; then run_phpcs=true; fi
+
+          run_security=false
+          if [ -n "$SECURITY_CMD" ] && group_on php; then run_security=true; fi
+
+          run_labels=false
+          if [ -n "$LABELS_CMD" ] && group_on hardcoded-labels; then run_labels=true; fi
+
+          run_any=false
+          if [ "$run_phpcs" = "true" ] || [ "$run_security" = "true" ] || [ "$run_labels" = "true" ]; then
+            run_any=true
+          fi
+
+          needs_php=false
+          if [ "$run_phpcs" = "true" ] || [ "$run_labels" = "true" ]; then
+            needs_php=true
+          fi
+
+          fetch_depth=1
+          if [ "$EVENT_NAME" = "pull_request" ] && [ "$run_phpcs" = "true" ] && [ -n "$PHPCS_CI_CMD" ]; then
+            fetch_depth=0
+          fi
+
+          {
+            echo "run-any=$run_any"
+            echo "needs-php=$needs_php"
+            echo "phpcs=$run_phpcs"
+            echo "security=$run_security"
+            echo "labels=$run_labels"
+            echo "fetch-depth=$fetch_depth"
+          } >> "$GITHUB_OUTPUT"
+
+      - name: Check out the repository
+        if: steps.plan.outputs.run-any == 'true'
+        uses: actions/checkout@v7
+        with:
+          fetch-depth: ${{ steps.plan.outputs.fetch-depth }}
+          persist-credentials: false
+
+      - name: Set up PHP
+        if: steps.plan.outputs.needs-php == 'true'
+        uses: shivammathur/setup-php@v2
+        env:
+          use_builds_cache: ${{ startsWith(runner.name, 'blacksmith-') && 'true' || '' }}
+        with:
+          php-version: ${{ inputs.php-version }}
+          extensions: ${{ inputs.php-extensions }}
+          coverage: none
+          tools: composer:v2, cs2pr
+
+      - name: Hash Composer files
+        id: deps-hash
+        if: steps.plan.outputs.needs-php == 'true'
+        env:
+          POST_INSTALL_COMMAND: ${{ inputs.post-install-command }}
+        run: |
+          set -euo pipefail
+          hash=$(
+            {
+              git ls-files -z -- composer.json composer.lock | sort -z | xargs -0 -r sha256sum
+              printf 'post-install=%s\n' "$POST_INSTALL_COMMAND"
+            } | sha256sum | cut -d' ' -f1
+          )
+          echo "hash=$hash" >> "$GITHUB_OUTPUT"
+
+      - name: Restore Composer dependencies
+        id: deps-cache
+        if: steps.plan.outputs.needs-php == 'true'
+        uses: actions/cache/restore@v6
+        with:
+          path: ${{ inputs.dependency-cache-paths }}
+          key: v1-cs-vendor-${{ runner.os }}-php${{ inputs.php-version }}-${{ github.ref_name }}-${{ steps.deps-hash.outputs.hash }}
+          restore-keys: |
+            v1-cs-vendor-${{ runner.os }}-php${{ inputs.php-version }}-${{ github.ref_name }}-
+            v1-cs-vendor-${{ runner.os }}-php${{ inputs.php-version }}-
+
+      - name: Install Composer dependencies
+        id: install
+        if: steps.plan.outputs.needs-php == 'true' && steps.deps-cache.outputs.cache-hit != 'true'
+        env:
+          POST_INSTALL_COMMAND: ${{ inputs.post-install-command }}
+          COMPOSER_AUTH: ${{ secrets.github-token != '' && format('{{"github-oauth":{{"github.com":"{0}"}}}}', secrets.github-token) || '' }}
+        run: |
+          set -euo pipefail
+          composer install --no-interaction --no-progress --prefer-dist
+          if [ -n "$POST_INSTALL_COMMAND" ]; then
+            bash -eo pipefail -c "$POST_INSTALL_COMMAND"
+          fi
+
+      - name: Save Composer dependencies
+        if: steps.install.outcome == 'success' && !(env.HAS_GITHUB_TOKEN == 'true' && github.event.repository.private == false)
+        uses: actions/cache/save@v6
+        with:
+          path: ${{ inputs.dependency-cache-paths }}
+          key: ${{ steps.deps-cache.outputs.cache-primary-key }}
+
+      - name: Run PHPCS
+        if: steps.plan.outputs.phpcs == 'true'
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          BASE_REF: ${{ github.base_ref || github.event.repository.default_branch || 'main' }}
+          FULL_CMD: ${{ inputs.phpcs-command }}
+          CI_CMD: ${{ inputs.phpcs-ci-command }}
+          GH_TOKEN: ${{ github.token }}
+          SERVER_URL: ${{ github.server_url }}
+        run: |
+          set -euo pipefail
+          if [ "$EVENT_NAME" = "pull_request" ] && [ -n "$CI_CMD" ]; then
+            auth_b64=$(printf 'x-access-token:%s' "$GH_TOKEN" | base64 -w0)
+            auth_header="AUTHORIZATION: basic ${auth_b64}"
+            echo "::add-mask::${auth_b64}"
+            echo "::add-mask::${auth_header}"
+            git remote set-branches origin "$BASE_REF"
+            git -c "http.${SERVER_URL}/.extraheader=${auth_header}" fetch origin
+            env -u GH_TOKEN bash -eo pipefail -c "$CI_CMD \"\$1\"" -- "origin/$BASE_REF"
+          else
+            env -u GH_TOKEN bash -eo pipefail -c "$FULL_CMD"
+          fi
+
+      - name: Run direct file access security check
+        if: steps.plan.outputs.security == 'true'
+        env:
+          CMD: ${{ inputs.security-check-command }}
+        run: bash -eo pipefail -c "$CMD"
+
+      - name: Run hardcoded labels check
+        if: steps.plan.outputs.labels == 'true'
+        env:
+          CMD: ${{ inputs.hardcoded-labels-command }}
+        run: bash -eo pipefail -c "$CMD"
+
+  frontend-docs-standards:
+    name: Frontend & Docs Standards
+    runs-on: ${{ inputs.frontend-runs-on }}
+    timeout-minutes: 20
+    permissions:
+      contents: read
+      pull-requests: read
+    steps:
+      - name: Check whether this is a draft to skip
+        id: draft
+        uses: $/.github/actions/skip-drafts
+        with:
+          prefixes: ${{ inputs.skip-draft-prefixes }}
+
+      - name: Check frontend and docs file groups
+        id: changes
+        if: steps.draft.outputs.skip != 'true'
+        uses: $/.github/actions/changed-files
+        with:
+          groups: |
+            cspell:
+              - '*'
+            markdown:
+              - *.md
+            typescript:
+              - *.ts
+              - *.tsx
+              - .eslintrc*
+              - .prettierrc*
+              - package.json
+              - tsconfig.json
+            frontend:
+              - *.js
+              - *.jsx
+              - *.ts
+              - *.tsx
+              - *.css
+              - *.scss
+
+      - name: Plan frontend and docs steps
+        id: plan
+        if: steps.draft.outputs.skip != 'true'
+        env:
+          GROUPS_JSON: ${{ steps.changes.outputs.groups }}
+          CSPELL_CMD: ${{ inputs.cspell-full-command }}
+          MD_CMD: ${{ inputs.markdown-lint-command }}
+          TS_CMD: ${{ inputs.typescript-check-command }}
+          FE_CMD: ${{ inputs.frontend-lint-command }}
+        run: |
+          set -euo pipefail
+          if ! command -v jq >/dev/null 2>&1; then
+            echo "::error::jq is required to evaluate changed-files groups."
+            exit 1
+          fi
+          if ! jq -e '. as $g | ($g | type) == "object" and all(["cspell","markdown","typescript","frontend"][]; ($g[.] | type) == "boolean")' <<< "$GROUPS_JSON" >/dev/null 2>&1; then
+            echo "::error::Invalid or incomplete changed-files groups JSON: ${GROUPS_JSON}"
+            exit 1
+          fi
+          group_on() {
+            [ "$(jq -r --arg k "$1" '.[$k]' <<< "$GROUPS_JSON")" = "true" ]
+          }
+
+          run_cspell=false
+          if [ -n "$CSPELL_CMD" ] && group_on cspell; then run_cspell=true; fi
+
+          run_md=false
+          if [ -n "$MD_CMD" ] && group_on markdown; then run_md=true; fi
+
+          run_ts=false
+          if [ -n "$TS_CMD" ] && group_on typescript; then run_ts=true; fi
+
+          run_fe=false
+          if [ -n "$FE_CMD" ] && group_on frontend; then run_fe=true; fi
+
+          run_any=false
+          if [ "$run_cspell" = "true" ] || [ "$run_md" = "true" ] || [ "$run_ts" = "true" ] || [ "$run_fe" = "true" ]; then
+            run_any=true
+          fi
+
+          {
+            echo "run-any=$run_any"
+            echo "cspell=$run_cspell"
+            echo "markdown=$run_md"
+            echo "typescript=$run_ts"
+            echo "frontend=$run_fe"
+          } >> "$GITHUB_OUTPUT"
+
+      - name: Check out the repository
+        if: steps.plan.outputs.run-any == 'true'
+        uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+
+      - name: Check for .nvmrc
+        id: node-check
+        if: steps.plan.outputs.run-any == 'true'
+        run: echo "nvmrc=$([ -f .nvmrc ] && echo true || echo false)" >> "$GITHUB_OUTPUT"
+
+      - name: Set up Node
+        if: steps.node-check.outputs.nvmrc == 'true'
+        uses: actions/setup-node@v6
+        with:
+          node-version-file: .nvmrc
+
+      - name: Set up Bun
+        if: steps.plan.outputs.run-any == 'true'
+        uses: oven-sh/setup-bun@v2
+
+      - name: Set up PHP for frontend lint
+        if: steps.plan.outputs.frontend == 'true' && inputs.frontend-needs-php
+        uses: shivammathur/setup-php@v2
+        env:
+          use_builds_cache: ${{ startsWith(runner.name, 'blacksmith-') && 'true' || '' }}
+        with:
+          php-version: ${{ inputs.php-version }}
+          extensions: ${{ inputs.php-extensions }}
+          coverage: none
+          tools: composer:v2
+
+      - name: Hash JS lockfiles
+        id: js-hash
+        if: steps.plan.outputs.run-any == 'true'
+        run: |
+          set -euo pipefail
+          hash=$(git ls-files -z -- package.json bun.lock bun.lockb package-lock.json | sort -z | xargs -0 -r sha256sum | sha256sum | cut -d' ' -f1)
+          echo "hash=$hash" >> "$GITHUB_OUTPUT"
+
+      - name: Restore node_modules cache
+        id: js-cache
+        if: steps.plan.outputs.run-any == 'true'
+        uses: actions/cache/restore@v6
+        with:
+          path: node_modules
+          key: v1-cs-node-${{ runner.os }}-${{ github.ref_name }}-${{ steps.js-hash.outputs.hash }}
+          restore-keys: |
+            v1-cs-node-${{ runner.os }}-${{ github.ref_name }}-
+            v1-cs-node-${{ runner.os }}-
+
+      - name: Install JS dependencies
+        id: js-install
+        if: steps.plan.outputs.run-any == 'true' && steps.js-cache.outputs.cache-hit != 'true'
+        run: bun install --frozen-lockfile
+
+      - name: Save node_modules cache
+        if: steps.js-install.outcome == 'success'
+        uses: actions/cache/save@v6
+        with:
+          path: node_modules
+          key: ${{ steps.js-cache.outputs.cache-primary-key }}
+
+      - name: Run spell check
+        if: steps.plan.outputs.cspell == 'true'
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          BASE_REF: ${{ github.base_ref || github.event.repository.default_branch || 'main' }}
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          FULL_CMD: ${{ inputs.cspell-full-command }}
+          CHANGED_CMD: ${{ inputs.cspell-changed-command }}
+          GH_TOKEN: ${{ github.token }}
+          SERVER_URL: ${{ github.server_url }}
+        run: |
+          set -euo pipefail
+          if [ "$EVENT_NAME" = "pull_request" ] && [ -n "$CHANGED_CMD" ]; then
+            auth_b64=$(printf 'x-access-token:%s' "$GH_TOKEN" | base64 -w0)
+            auth_header="AUTHORIZATION: basic ${auth_b64}"
+            echo "::add-mask::${auth_b64}"
+            echo "::add-mask::${auth_header}"
+            diff_base="$BASE_SHA"
+            merge_p1=$(git cat-file -p HEAD | awk '/^parent /{p[++n]=$2} END{if (n>=2) print p[1]}')
+            if [ -n "$merge_p1" ]; then
+              diff_base="$merge_p1"
+            fi
+            if [ -n "$diff_base" ]; then
+              git -c "http.${SERVER_URL}/.extraheader=${auth_header}" fetch origin --depth=1 "$diff_base"
+            else
+              git remote set-branches origin "$BASE_REF"
+              git -c "http.${SERVER_URL}/.extraheader=${auth_header}" fetch origin --depth=1
+              diff_base="origin/$BASE_REF"
+            fi
+            diff_file=$(mktemp)
+            trap 'rm -f "$diff_file"' EXIT
+            git diff -z --name-only --diff-filter=ACMRTUXB "$diff_base" HEAD > "$diff_file"
+            mapfile -d '' -t changed_files < "$diff_file"
+            if [ "${#changed_files[@]}" -gt 0 ]; then
+              safe_files=()
+              for f in "${changed_files[@]}"; do
+                safe_files+=("${f/#-/./-}")
+              done
+              env -u GH_TOKEN bash -eo pipefail -c "$CHANGED_CMD \"\$@\"" -- "${safe_files[@]}"
+            fi
+          else
+            env -u GH_TOKEN bash -eo pipefail -c "$FULL_CMD"
+          fi
+
+      - name: Run markdown lint
+        if: steps.plan.outputs.markdown == 'true'
+        env:
+          CMD: ${{ inputs.markdown-lint-command }}
+        run: bash -eo pipefail -c "$CMD"
+
+      - name: Run TypeScript check
+        if: steps.plan.outputs.typescript == 'true'
+        env:
+          CMD: ${{ inputs.typescript-check-command }}
+        run: bash -eo pipefail -c "$CMD"
+
+      - name: Run frontend lint
+        if: steps.plan.outputs.frontend == 'true'
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          BASE_REF: ${{ github.base_ref || github.event.repository.default_branch || 'main' }}
+          INSTALL_CMD: ${{ inputs.frontend-install-command }}
+          LINT_CMD: ${{ inputs.frontend-lint-command }}
+          GH_TOKEN: ${{ github.token }}
+          SERVER_URL: ${{ github.server_url }}
+        run: |
+          set -euo pipefail
+          if [ -n "$INSTALL_CMD" ]; then
+            env -u GH_TOKEN bash -eo pipefail -c "$INSTALL_CMD"
+          fi
+          if [ "$EVENT_NAME" = "pull_request" ]; then
+            auth_b64=$(printf 'x-access-token:%s' "$GH_TOKEN" | base64 -w0)
+            auth_header="AUTHORIZATION: basic ${auth_b64}"
+            echo "::add-mask::${auth_b64}"
+            echo "::add-mask::${auth_header}"
+            git remote set-branches origin "$BASE_REF"
+            git -c "http.${SERVER_URL}/.extraheader=${auth_header}" fetch origin --depth=1
+          fi
+          env -u GH_TOKEN bash -eo pipefail -c "$LINT_CMD"
