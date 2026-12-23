@@ -17,6 +17,7 @@ describe("run-slic-suites helpers", () => {
     expect(() => parseSuites("")).toThrow(/No suites specified/);
     expect(() => parseSuites("integration,../evil")).toThrow(/Invalid suite name/);
     expect(() => parseSuites("a/b")).toThrow(/Invalid suite name/);
+    expect(() => parseSuites("--help")).toThrow(/Invalid suite name/);
     expect(() => parseSuites("wpunit,wpunit")).toThrow(/Duplicate suite name/);
   });
 
@@ -208,9 +209,13 @@ esac
     expect(calls.filter((c) => c.startsWith("wp db export /var/www/html/wp-content/ci-slic-batch-snapshot-")).length).toBe(1);
     expect(calls.filter((c) => c === "wp db reset --yes").length).toBe(2);
     expect(calls.filter((c) => c.startsWith("wp db import /var/www/html/wp-content/ci-slic-batch-snapshot-")).length).toBe(2);
-    expect(calls).toContain("run integration --ext DotReporter --debug");
-    expect(calls).toContain("run wpunit --ext DotReporter --debug");
-    expect(calls).toContain("run snapshot --ext DotReporter --debug");
+    expect(calls).toContain("run integration --ext DotReporter --xml --debug");
+    expect(calls).toContain("run wpunit --ext DotReporter --xml --debug");
+    expect(calls).toContain("run snapshot --ext DotReporter --xml --debug");
+
+    expect(path.basename(res.junitDir)).toBe("junit");
+    expect(path.basename(res.failureDir)).toBe("failures");
+    expect(res.failureDir.startsWith(res.junitDir + path.sep)).toBe(false);
 
     // Snapshot file cleaned up after batch.
     const leftoverSql = fs.readdirSync(wpContent).filter((f) => f.endsWith(".sql"));
@@ -293,13 +298,27 @@ esac
     expect(leftoverSql).toEqual([]);
   });
 
-  test("refuses unsafe output-path (workspace root, project root, outside workspace, or symlinked ancestor)", () => {
+  test("refuses unsafe output-path (workspace root, project root, parent of project, non-output tests dir, outside workspace, or symlinked ancestor)", () => {
+    const testsDir = path.join(projectDir, "tests");
+    const keepFile = path.join(testsDir, "ImportantTest.php");
+    fs.writeFileSync(keepFile, "<?php // must survive\n");
+
     expect(() => resolveSafeOutputDir(".", projectDir, tmp, runnerTemp)).toThrow(/unsafe output-path/);
     expect(() => resolveSafeOutputDir(projectDir, projectDir, tmp, runnerTemp)).toThrow(/unsafe output-path/);
-    expect(() => resolveSafeOutputDir("/tmp/outside-everything", projectDir, tmp, runnerTemp)).toThrow(/outside workspace/);
+    expect(() => resolveSafeOutputDir(path.dirname(projectDir), projectDir, tmp, runnerTemp)).toThrow(/unsafe output-path/);
+    expect(() => resolveSafeOutputDir(testsDir, projectDir, tmp, runnerTemp)).toThrow(/non-output directory/);
+    expect(() => resolveSafeOutputDir("/tmp/outside-everything", projectDir, tmp, runnerTemp)).toThrow(/non-output directory|outside workspace/);
     const linkDir = path.join(projectDir, "linked-tests");
     fs.symlinkSync("/tmp", linkDir);
     expect(() => resolveSafeOutputDir(path.join(linkDir, "_output"), projectDir, tmp, runnerTemp)).toThrow(/symlinked/);
+    expect(fs.existsSync(keepFile)).toBe(true);
+  });
+
+  test("suite named failures does not collide with failureDir and warns when no report.xml is written", () => {
+    const { result: res } = runQuiet({ INPUT_SUITES: "failures" });
+    expect(res.exitCode).toBe(0);
+    expect(fs.existsSync(path.join(res.junitDir, "failures", "report.xml"))).toBe(true);
+    expect(fs.existsSync(path.join(res.failureDir, "report.xml"))).toBe(false);
   });
 
   test("fails when target switch cannot be verified by second slic using", () => {

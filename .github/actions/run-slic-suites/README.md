@@ -16,13 +16,15 @@ Runs multiple Codeception suites sequentially on one booted Slic stack. Companio
   suite (`slic wp db export`) and resets + imports it (`slic wp db reset --yes && slic wp db import`)
   before every subsequent suite. Also snapshots and restores `wp-content/mu-plugins` using `lstat`
   checks that refuse symlinks.
-- **Exact `1x` JUnit reporting:** Moves each suite's `tests/_output/report.xml` to
-  `$RUNNER_TEMP/slic-batch/<suite>/report.xml` and removes the workspace copy so test parsers never
-  double-count JUnit reports across suites.
+- **Exact `1x` JUnit reporting:** Passes `--xml` to `slic run` (unless already provided in
+  `suite-args`), moves each suite's `tests/_output/report.xml` into a per-invocation
+  `$RUNNER_TEMP/slic-batch/<invocation-id>/junit/<suite>/report.xml` directory (exposed as the
+  `junit-dir` output), and removes the workspace copy so test parsers never double-count JUnit
+  reports across suites.
 - **Failure visibility:** Writes a per-suite summary table (`Suite`, `Status`, `Duration`,
   `Exit code`) to `$GITHUB_STEP_SUMMARY`, captures each failing suite's log and `_output` directory
-  under `$RUNNER_TEMP/slic-batch/failures/<suite>/`, and uploads them as an artifact when
-  `upload-output-on-failure` is `true` (default).
+  under `$RUNNER_TEMP/slic-batch/<invocation-id>/failures/<suite>/` (exposed as the `failure-dir`
+  output), and uploads them as an artifact when `upload-output-on-failure` is `true` (default).
 
 ## Inputs
 
@@ -42,8 +44,8 @@ Runs multiple Codeception suites sequentially on one booted Slic stack. Companio
 | Output | Description |
 | --- | --- |
 | `failed-suites` | Comma-separated list of failing suite names (empty when all pass). |
-| `junit-dir` | `$RUNNER_TEMP/slic-batch` holding `<suite>/report.xml`. |
-| `failure-dir` | `$RUNNER_TEMP/slic-batch/failures` holding per-suite logs and `_output`. |
+| `junit-dir` | Per-invocation directory (`$RUNNER_TEMP/slic-batch/<id>/junit`) holding `<suite>/report.xml`. |
+| `failure-dir` | Per-invocation directory (`$RUNNER_TEMP/slic-batch/<id>/failures`) holding per-suite logs and `_output`. |
 
 ## Tests
 

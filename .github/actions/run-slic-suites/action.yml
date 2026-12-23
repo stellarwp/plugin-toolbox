@@ -84,7 +84,7 @@ runs:
         INPUT_OUTPUT_PATH: ${{ inputs.output-path }}
         INPUT_ARTIFACT_NAME: ${{ inputs.output-artifact-name }}
         MATRIX_JOB_INDEX: ${{ strategy.job-index }}
-      run: bun "$GITHUB_ACTION_PATH/run-slic-suites.ts"
+      run: bun --no-env-file --config=/dev/null "$GITHUB_ACTION_PATH/run-slic-suites.ts"
 
     - name: Upload failed suite logs and test output
       if: failure() && steps.run.outcome == 'failure' && steps.run.outputs.has-failures == 'true' && inputs.upload-output-on-failure == 'true'

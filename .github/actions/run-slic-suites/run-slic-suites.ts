@@ -8,7 +8,7 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 
-const SUITE_NAME_RE = /^[A-Za-z0-9._-]+$/;
+const SUITE_NAME_RE = /^[A-Za-z0-9][A-Za-z0-9._-]*$/;
 const ANSI_RE = /\x1b\[[0-9;]*m/g;
 
 export interface SuiteResult {
@@ -39,8 +39,10 @@ export function parseSuites(raw: string): string[] {
 
   const seen = new Set<string>();
   for (const suite of suites) {
-    if (!SUITE_NAME_RE.test(suite) || suite === "." || suite === "..") {
-      throw new Error(`Invalid suite name '${suite}': only letters, digits, '.', '_' and '-' are allowed.`);
+    if (!SUITE_NAME_RE.test(suite)) {
+      throw new Error(
+        `Invalid suite name '${suite}': must start with a letter or digit and contain only letters, digits, '.', '_' and '-'.`,
+      );
     }
     if (seen.has(suite)) {
       throw new Error(`Duplicate suite name '${suite}' in batch.`);
@@ -133,12 +135,22 @@ function assertNoSymlinkBetween(root: string, targetPath: string, label: string)
   }
 }
 
+function isSubpath(parent: string, child: string): boolean {
+  const rel = path.relative(parent, child);
+  return Boolean(rel && !rel.startsWith("..") && !path.isAbsolute(rel));
+}
+
+export interface SafeOutputTarget {
+  dir: string;
+  root: string;
+}
+
 export function resolveSafeOutputDir(
   customOutputPath: string,
   projectPath: string | null,
   workspace: string,
   runnerTemp: string,
-): string {
+): SafeOutputTarget {
   const realWorkspace = fs.realpathSync(workspace);
   const realRunnerTemp = fs.realpathSync(runnerTemp);
   const realProject = projectPath ? fs.realpathSync(projectPath) : null;
@@ -149,25 +161,38 @@ export function resolveSafeOutputDir(
     }
     const defaultOut = path.join(realProject, "tests", "_output");
     assertNoSymlinkBetween(realProject, defaultOut, "output-path");
-    return defaultOut;
+    return { dir: defaultOut, root: realProject };
   }
 
   const candidate = path.isAbsolute(customOutputPath)
     ? path.resolve(customOutputPath)
     : path.resolve(realWorkspace, customOutputPath);
 
-  const allowedRoots = [realProject, realWorkspace, realRunnerTemp].filter((r): r is string => Boolean(r));
-  const forbidden = new Set([path.parse(candidate).root, realWorkspace, realRunnerTemp, ...(realProject ? [realProject] : [])]);
-
-  if (forbidden.has(candidate)) {
-    throw new Error(`Refusing to clear unsafe output-path (cannot be root, workspace, or project root): ${candidate}`);
+  if (realProject && (candidate === realProject || isSubpath(candidate, realProject))) {
+    throw new Error(`Refusing to clear unsafe output-path (cannot be project root or an ancestor of it): ${candidate}`);
+  }
+  if (candidate === path.parse(candidate).root || candidate === realWorkspace || candidate === realRunnerTemp) {
+    throw new Error(`Refusing to clear unsafe output-path (cannot be root, workspace, or RUNNER_TEMP): ${candidate}`);
   }
 
-  for (const root of allowedRoots) {
-    const rel = path.relative(root, candidate);
-    if (rel && !rel.startsWith("..") && !path.isAbsolute(rel)) {
+  const base = path.basename(candidate);
+  const isDedicatedName = /^_?output/i.test(base) || /[-_]output$/i.test(base);
+
+  if (isSubpath(realRunnerTemp, candidate)) {
+    assertNoSymlinkBetween(realRunnerTemp, candidate, "output-path");
+    return { dir: candidate, root: realRunnerTemp };
+  }
+
+  if (!isDedicatedName) {
+    throw new Error(
+      `Refusing to clear non-output directory '${candidate}': output-path inside a workspace must target a dedicated output directory (for example tests/_output).`,
+    );
+  }
+
+  for (const root of [realProject, realWorkspace].filter((r): r is string => Boolean(r))) {
+    if (isSubpath(root, candidate)) {
       assertNoSymlinkBetween(root, candidate, "output-path");
-      return candidate;
+      return { dir: candidate, root };
     }
   }
 
@@ -365,7 +390,7 @@ function selectTargetAndResolvePath(
 function appendOutput(file: string | undefined, pairs: Record<string, string>): void {
   if (!file) return;
   const content = Object.entries(pairs)
-    .map(([k, v]) => `${k}=${v}\n`)
+    .map(([k, v]) => `${k}=${v.replace(/[\r\n]/g, "")}\n`)
     .join("");
   fs.appendFileSync(file, content, "utf8");
 }
@@ -385,7 +410,7 @@ function buildArtifactName(
   invocationId: string,
   env: Record<string, string | undefined>,
 ): string {
-  const custom = (env.INPUT_ARTIFACT_NAME ?? "").trim();
+  const custom = (env.INPUT_ARTIFACT_NAME ?? "").trim().replace(/[\r\n]/g, "");
   if (custom) return custom;
   const php = env.SLIC_PHP_VERSION || "unknown";
   const job = env.GITHUB_JOB || "job";
@@ -418,14 +443,17 @@ export function runBatch(
   const workspace = (env.GITHUB_WORKSPACE ?? "").trim() || process.cwd();
   const invocationId = buildInvocationId(env);
   const batchRoot = path.join(runnerTemp, "slic-batch", invocationId);
+  const junitDir = path.join(batchRoot, "junit");
   const failureDir = path.join(batchRoot, "failures");
+  fs.mkdirSync(junitDir, { recursive: true });
   fs.mkdirSync(failureDir, { recursive: true });
 
   const projectPath = selectTargetAndResolvePath(slicBin, target, env, writeLog);
   const customOutputPath = (env.INPUT_OUTPUT_PATH ?? "").trim();
-  const outputDir = resolveSafeOutputDir(customOutputPath, projectPath, workspace, runnerTemp);
+  const outputTarget = resolveSafeOutputDir(customOutputPath, projectPath, workspace, runnerTemp);
+  const outputDir = outputTarget.dir;
 
-  const wpDir = (env.SLIC_WP_DIR ?? "").trim() || path.join(path.dirname(slicBin), "_wordpress");
+  const wpDir = fs.realpathSync((env.SLIC_WP_DIR ?? "").trim() || path.join(path.dirname(slicBin), "_wordpress"));
   const wpContentDir = path.join(wpDir, "wp-content");
   const muPluginsDir = path.join(wpContentDir, "mu-plugins");
   const snapshotFilename = `ci-slic-batch-snapshot-${invocationId}.sql`;
@@ -441,9 +469,11 @@ export function runBatch(
   let firstFailureCode = 0;
   const artifactName = buildArtifactName(target, invocationId, env);
 
+  const hasXmlArg = extraArgs.some((a) => a === "--xml" || a.startsWith("--xml="));
+
   try {
     if (isolate) {
-      assertNotSymlink(wpContentDir, "wp-content");
+      assertNoSymlinkBetween(wpDir, wpContentDir, "wp-content");
       const expRes = runCommand([slicBin, "wp", "db", "export", snapshotContainerPath], env, writeLog);
       snapshotCreated = true;
       if (expRes.exitCode !== 0) {
@@ -453,7 +483,7 @@ export function runBatch(
       if (!fs.existsSync(muPluginsDir)) {
         fs.mkdirSync(muPluginsDir, { recursive: true });
       }
-      assertNotSymlink(muPluginsDir, "wp-content/mu-plugins");
+      assertNoSymlinkBetween(wpDir, muPluginsDir, "wp-content/mu-plugins");
       muBackupDir = fs.mkdtempSync(path.join(runnerTemp, "slic-mu-plugins-"));
       copyTreeSafe(muPluginsDir, muBackupDir, "wp-content/mu-plugins");
     }
@@ -469,9 +499,11 @@ export function runBatch(
 
       writeLog(`::group::Suite ${suite}\n`);
       const started = Date.now();
+      let recorded = false;
 
       try {
         if (isolate && i > 0) {
+          assertNoSymlinkBetween(wpDir, wpContentDir, "wp-content");
           const resetRes = runCommand([slicBin, "wp", "db", "reset", "--yes"], env, writeLog);
           if (resetRes.exitCode !== 0) {
             throw new Error(`Failed to reset WordPress DB before suite '${suite}' (exit ${resetRes.exitCode}).`);
@@ -484,17 +516,22 @@ export function runBatch(
           if (!fs.existsSync(muPluginsDir)) {
             fs.mkdirSync(muPluginsDir, { recursive: true });
           }
+          assertNoSymlinkBetween(wpDir, muPluginsDir, "wp-content/mu-plugins");
           clearDirSafe(muPluginsDir, "wp-content/mu-plugins");
           if (muBackupDir) {
             copyTreeSafe(muBackupDir, muPluginsDir, "mu-plugins backup");
           }
         }
 
+        assertNoSymlinkBetween(outputTarget.root, outputDir, "output-path");
         if (fs.existsSync(outputDir)) {
           clearDirSafe(outputDir, "test _output directory");
         }
 
         const runArgs = [slicBin, "run", suite, ...extraArgs];
+        if (!hasXmlArg) {
+          runArgs.push("--xml");
+        }
         if (debug) {
           runArgs.push("--debug");
         }
@@ -502,20 +539,33 @@ export function runBatch(
         const res = runCommand(runArgs, env, writeLog);
         const durationMs = Date.now() - started;
 
-        stageJunitReport(outputDir, batchRoot, suite);
+        assertNoSymlinkBetween(outputTarget.root, outputDir, "output-path");
+        const stagedJunit = stageJunitReport(outputDir, junitDir, suite);
+        if (!stagedJunit && res.exitCode === 0) {
+          writeLog(`::warning::Suite '${suite}' passed without writing report.xml.\n`);
+        }
 
         if (res.exitCode === 0) {
           results.push({ suite, status: "PASS", durationMs, exitCode: 0 });
+          recorded = true;
         } else {
           failedSuites.push(suite);
           if (firstFailureCode === 0) firstFailureCode = res.exitCode;
           results.push({ suite, status: "FAIL", durationMs, exitCode: res.exitCode });
+          recorded = true;
 
           const suiteFailDir = path.join(failureDir, suite);
           fs.mkdirSync(suiteFailDir, { recursive: true });
           fs.writeFileSync(path.join(suiteFailDir, "output.log"), res.output, "utf8");
-          if (fs.existsSync(outputDir)) {
-            copyFailureOutputSafe(outputDir, path.join(suiteFailDir, "_output"), writeLog);
+          try {
+            assertNoSymlinkBetween(outputTarget.root, outputDir, "output-path");
+            if (fs.existsSync(outputDir)) {
+              copyFailureOutputSafe(outputDir, path.join(suiteFailDir, "_output"), writeLog);
+            }
+          } catch (copyError) {
+            writeLog(
+              `::warning::Failed to copy failure _output for '${suite}': ${(copyError as Error).message}\n`,
+            );
           }
 
           writeLog(`::error::Codeception suite '${suite}' failed with exit code ${res.exitCode}.\n`);
@@ -524,18 +574,20 @@ export function runBatch(
           }
         }
       } catch (error) {
-        const durationMs = Date.now() - started;
-        const message = error instanceof Error ? error.message : String(error);
-        failedSuites.push(suite);
-        if (firstFailureCode === 0) firstFailureCode = 1;
-        results.push({ suite, status: "FAIL", durationMs, exitCode: 1 });
+        if (!recorded) {
+          const durationMs = Date.now() - started;
+          const message = error instanceof Error ? error.message : String(error);
+          failedSuites.push(suite);
+          if (firstFailureCode === 0) firstFailureCode = 1;
+          results.push({ suite, status: "FAIL", durationMs, exitCode: 1 });
 
-        const suiteFailDir = path.join(failureDir, suite);
-        fs.mkdirSync(suiteFailDir, { recursive: true });
-        fs.writeFileSync(path.join(suiteFailDir, "output.log"), `${message}\n`, "utf8");
-        writeLog(`::error::Suite '${suite}' aborted: ${message}\n`);
-        if (failFast) {
-          stopped = true;
+          const suiteFailDir = path.join(failureDir, suite);
+          fs.mkdirSync(suiteFailDir, { recursive: true });
+          fs.writeFileSync(path.join(suiteFailDir, "output.log"), `${message}\n`, "utf8");
+          writeLog(`::error::Suite '${suite}' aborted: ${message}\n`);
+          if (failFast) {
+            stopped = true;
+          }
         }
       } finally {
         writeLog("::endgroup::\n");
@@ -547,6 +599,7 @@ export function runBatch(
     }
     if (isolate && snapshotCreated) {
       try {
+        assertNoSymlinkBetween(wpDir, wpContentDir, "wp-content");
         const snapStat = fs.lstatSync(snapshotHostPath);
         if (snapStat.isFile() && !snapStat.isSymbolicLink()) {
           fs.unlinkSync(snapshotHostPath);
@@ -572,7 +625,7 @@ export function runBatch(
     appendOutput(env.GITHUB_OUTPUT, {
       "failed-suites": failedSuites.join(","),
       "has-failures": failedSuites.length > 0 ? "true" : "false",
-      "junit-dir": batchRoot,
+      "junit-dir": junitDir,
       "failure-dir": failureDir,
       "artifact-name": artifactName,
     });
@@ -582,7 +635,7 @@ export function runBatch(
     exitCode: firstFailureCode,
     results,
     failedSuites,
-    junitDir: batchRoot,
+    junitDir,
     failureDir,
     artifactName,
   };
