@@ -318,7 +318,12 @@ function checkType(entry: ZipEntry, isDir: boolean): void {
 }
 
 function foldPart(part: string): string {
-  return part.normalize("NFC").replace(/[ßẞ]/g, "ss").toLowerCase();
+  return part
+    .normalize("NFC")
+    .replace(/[ßẞ]/g, "ss")
+    .split("\u0131")
+    .map((seg) => seg.toUpperCase().toLowerCase().replace(/\u03c2/g, "\u03c3"))
+    .join("\u0131");
 }
 
 interface CheckedEntry {

@@ -101,7 +101,13 @@ case "$cmd" in
       exit 1
     fi
     if [ -n "\${NO_PROJECT_PATH:-}" ]; then
-      echo "Using site"
+      echo "Using \${SLIC_TOOLBOX_TARGET:-site}"
+      exit 0
+    fi
+    if [ -n "\${INTERLEAVED_STDERR:-}" ]; then
+      printf 'Using sfwd-lms\nFull target path: %s' "${projectDir}"
+      echo "stderr diagnostic noise" >&2
+      printf '\n'
       exit 0
     fi
     if [ -n "\${INITIAL_TARGET:-}" ] && [ ! -f "${tmp}/used-once" ]; then
@@ -343,6 +349,9 @@ esac
     const nestedWs = path.join(tmp, "parent", "ws");
     fs.mkdirSync(nestedWs, { recursive: true });
     expect(() => resolveSafeOutputDir("..", null, nestedWs, tmp)).toThrow(/unsafe output-path/);
+    const dotDotWs = path.join(tmp, "parent", "..checkout");
+    fs.mkdirSync(dotDotWs, { recursive: true });
+    expect(() => resolveSafeOutputDir("..", null, dotDotWs, tmp)).toThrow(/unsafe output-path/);
     expect(() => resolveSafeOutputDir(projectDir, projectDir, tmp, runnerTemp)).toThrow(/unsafe output-path/);
     expect(() => resolveSafeOutputDir(path.dirname(projectDir), projectDir, tmp, runnerTemp)).toThrow(/unsafe output-path/);
     expect(() => resolveSafeOutputDir(testsDir, projectDir, tmp, runnerTemp)).toThrow(/non-output directory/);
@@ -428,6 +437,20 @@ esac
 
   test("fails clearly when slic cannot resolve project path and no output-path is supplied", async () => {
     await expect(runQuiet({ NO_PROJECT_PATH: "1", SLIC_TOOLBOX_TARGET: "site" })).rejects.toThrow(/did not report the project path/);
+  });
+
+  test("ignores interleaved stderr diagnostics when parsing slic using stdout", async () => {
+    const { result: res } = await runQuiet({ INPUT_SUITES: "wpunit", INTERLEAVED_STDERR: "1" });
+    expect(res.exitCode).toBe(0);
+    expect(fs.existsSync(path.join(res.junitDir, "wpunit", "report.xml"))).toBe(true);
+  });
+
+  test("rejects ambiguous fallback target when multiple directories match", async () => {
+    fs.mkdirSync(path.join(slicDir, "_themes", "sample"), { recursive: true });
+    fs.mkdirSync(path.join(wpContent, "themes", "sample"), { recursive: true });
+    await expect(runQuiet({ NO_PROJECT_PATH: "1", SLIC_TOOLBOX_TARGET: "sample" })).rejects.toThrow(
+      /Ambiguous slic target 'sample'/,
+    );
   });
 
   test("allocates distinct directories across repeated invocations in the same job", async () => {

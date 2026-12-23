@@ -205,6 +205,10 @@ describe("wporg-svn archive", () => {
       ["Dir/a.txt", "dir/b.txt"],
       ["caf\u00e9.txt", "cafe\u0301.txt"],
       ["STRA\u1e9eE.txt", "Stra\u00dfe.txt"],
+      ["assets/\u03c3.txt", "assets/\u03c2.txt"],
+      ["assets/\u039f\u0394\u039f\u03a3.txt", "assets/\u03bf\u03b4\u03bf\u03c2.txt"],
+      ["assets/s.txt", "assets/\u017f.txt"],
+      ["assets/fi.txt", "assets/\ufb01.txt"],
       ["a", "a/b.txt"],
     ];
     for (const [first, second] of pairs) {

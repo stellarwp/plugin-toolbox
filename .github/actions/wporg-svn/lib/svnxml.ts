@@ -138,7 +138,14 @@ export function parseXml(input: string): XmlNode {
       } else if (src.startsWith("<!--", pos)) {
         skipComment();
       } else if (allowDoctype && !sawDoctype && src.startsWith("<!DOCTYPE", pos)) {
-        const end = src.indexOf(">", pos + 9);
+        pos += 9;
+        const beforeWs = pos;
+        skipWs();
+        if (pos === beforeWs) {
+          throw new XmlParseError("malformed DOCTYPE");
+        }
+        readName();
+        const end = src.indexOf(">", pos);
         if (end === -1) throw new XmlParseError("unterminated DOCTYPE");
         pos = end + 1;
         sawDoctype = true;

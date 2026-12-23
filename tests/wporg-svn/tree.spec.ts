@@ -5,6 +5,8 @@ import path from "node:path";
 import { TreeError, compare, sync, topPaths } from "../../.github/actions/wporg-svn/lib/tree.ts";
 import { writeFileRel } from "./support.ts";
 
+const TREE_SCRIPT = path.resolve(import.meta.dir, "..", "..", ".github", "actions", "wporg-svn", "lib", "tree.ts");
+
 describe("wporg-svn tree", () => {
   let tmp: string;
   let src: string;
@@ -57,5 +59,29 @@ describe("wporg-svn tree", () => {
 
   test("topPaths removes descendants of already-selected directories", () => {
     expect(topPaths(["/wc/a/b/c.txt", "/wc/a", "/wc/a/b", "/wc/d/e.txt"])).toEqual(["/wc/a", "/wc/d/e.txt"]);
+  });
+
+  test("reconcile aborts before scheduling changes when svn status --xml returns invalid UTF-8", () => {
+    const binDir = path.join(tmp, "bin");
+    const callsPath = path.join(tmp, "svn-calls.log");
+    fs.mkdirSync(binDir);
+    const fakeSvn = path.join(binDir, "svn");
+    fs.writeFileSync(
+      fakeSvn,
+      `#!/bin/sh
+printf '%s\\n' "$*" >> "${callsPath}"
+printf '<status><!-- \\377 --><target path="wc"/></status>'
+`,
+    );
+    fs.chmodSync(fakeSvn, 0o755);
+    const proc = Bun.spawnSync(["bun", "--no-env-file", "--config=/dev/null", TREE_SCRIPT, "reconcile", wc, tmp], {
+      env: { ...process.env, PATH: `${binDir}${path.delimiter}${process.env.PATH ?? ""}` },
+      stdout: "pipe",
+      stderr: "pipe",
+    });
+    expect(proc.exitCode).toBe(1);
+    const calls = fs.readFileSync(callsPath, "utf8").trim().split("\n");
+    expect(calls.length).toBe(1);
+    expect(calls[0]).toContain("status --xml");
   });
 });

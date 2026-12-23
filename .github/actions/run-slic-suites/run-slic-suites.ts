@@ -155,7 +155,7 @@ function assertNotSymlink(targetPath: string, label: string): fs.Stats {
 
 function assertNoSymlinkBetween(root: string, targetPath: string, label: string): void {
   const rel = path.relative(root, targetPath);
-  if (rel === "" || rel.startsWith("..") || path.isAbsolute(rel)) {
+  if (rel === "" || rel === ".." || rel.startsWith(`..${path.sep}`) || path.isAbsolute(rel)) {
     throw new Error(`Refusing to use ${label} outside ${root}: ${targetPath}`);
   }
   let current = root;
@@ -177,7 +177,7 @@ function assertNoSymlinkBetween(root: string, targetPath: string, label: string)
 
 function isSubpath(parent: string, child: string): boolean {
   const rel = path.relative(parent, child);
-  return Boolean(rel && !rel.startsWith("..") && !path.isAbsolute(rel));
+  return Boolean(rel && rel !== ".." && !rel.startsWith(`..${path.sep}`) && !path.isAbsolute(rel));
 }
 
 export interface SafeOutputTarget {
@@ -378,27 +378,30 @@ async function runCommand(
   cmd: string[],
   env: Record<string, string | undefined>,
   streamLog?: (s: string) => void,
-): Promise<{ exitCode: number; output: string }> {
+): Promise<{ exitCode: number; output: string; stdout: string }> {
   const proc = Bun.spawn(cmd, {
     env: env as Record<string, string>,
     stdout: "pipe",
     stderr: "pipe",
   });
   let output = "";
-  const forward = async (stream: ReadableStream<Uint8Array>) => {
+  let stdout = "";
+  const forward = async (stream: ReadableStream<Uint8Array>, isStdout: boolean) => {
     const decoder = new TextDecoder();
     for await (const chunk of stream) {
       const text = decoder.decode(chunk, { stream: true });
       output += text;
+      if (isStdout) stdout += text;
       streamLog?.(text);
     }
     const tail = decoder.decode();
     output += tail;
+    if (isStdout) stdout += tail;
     if (tail) streamLog?.(tail);
   };
-  await Promise.all([forward(proc.stdout), forward(proc.stderr)]);
+  await Promise.all([forward(proc.stdout, true), forward(proc.stderr, false)]);
   const exitCode = await proc.exited;
-  return { exitCode: exitCode ?? 1, output };
+  return { exitCode: exitCode ?? 1, output, stdout };
 }
 
 async function selectTargetAndResolvePath(
@@ -411,7 +414,7 @@ async function selectTargetAndResolvePath(
   if (usingRes.exitCode !== 0) {
     throw new Error(`slic using failed (exit ${usingRes.exitCode}): ${usingRes.output.trim()}`);
   }
-  const cleanUsing = usingRes.output.replace(ANSI_RE, "");
+  const cleanUsing = usingRes.stdout.replace(ANSI_RE, "");
   const currentMatch = /^Using (.+)$/m.exec(cleanUsing);
   let targetOutput = cleanUsing;
 
@@ -424,7 +427,7 @@ async function selectTargetAndResolvePath(
     if (afterRes.exitCode !== 0) {
       throw new Error(`slic using failed after selecting '${target}' (exit ${afterRes.exitCode})`);
     }
-    targetOutput = afterRes.output.replace(ANSI_RE, "");
+    targetOutput = afterRes.stdout.replace(ANSI_RE, "");
     const verifiedMatch = /^Using (.+)$/m.exec(targetOutput);
     if (!verifiedMatch || verifiedMatch[1].trim() !== target) {
       throw new Error(
@@ -446,10 +449,19 @@ async function selectTargetAndResolvePath(
       path.join(slicDir, "_themes", target),
       path.join(wpDir, "wp-content", "themes", target),
     ];
+    const resolved = new Set<string>();
     for (const candidate of candidates) {
       if (fs.existsSync(candidate) && fs.statSync(candidate).isDirectory()) {
-        return fs.realpathSync(candidate);
+        resolved.add(fs.realpathSync(candidate));
       }
+    }
+    if (resolved.size === 1) {
+      return [...resolved][0];
+    }
+    if (resolved.size > 1) {
+      throw new Error(
+        `Ambiguous slic target '${target}' matched multiple directories (${[...resolved].join(", ")}). Supply \`output-path\` explicitly.`,
+      );
     }
   }
   return null;
