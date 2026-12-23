@@ -168,7 +168,31 @@ jobs:
       contents: read
       pull-requests: write
     steps:
+      - name: Verify reviewer has write permission
+        id: reviewer-auth
+        if: github.event_name == 'pull_request_review'
+        uses: actions/github-script@v9
+        with:
+          github-token: ${{ secrets.github-token || github.token }}
+          script: |
+            const username = context.payload.review?.user?.login
+            if (!username) {
+              core.setOutput('authorized', 'false')
+              return
+            }
+            const { data } = await github.rest.repos.getCollaboratorPermissionLevel({
+              owner: context.repo.owner,
+              repo: context.repo.repo,
+              username,
+            })
+            const allowed = ['admin', 'maintain', 'write'].includes(data.permission)
+            if (!allowed) {
+              core.notice(`Skipping zip build: reviewer @${username} has '${data.permission}' permission (requires write, maintain, or admin).`)
+            }
+            core.setOutput('authorized', String(allowed))
+
       - name: Check out target ref
+        if: github.event_name != 'pull_request_review' || steps.reviewer-auth.outputs.authorized == 'true'
         uses: actions/checkout@v7
         with:
           ref: ${{ env.TARGET_REF }}
@@ -177,16 +201,17 @@ jobs:
 
       - name: Check for .nvmrc
         id: node-check
+        if: github.event_name != 'pull_request_review' || steps.reviewer-auth.outputs.authorized == 'true'
         run: echo "nvmrc=$([ -f .nvmrc ] && echo true || echo false)" >> "$GITHUB_OUTPUT"
 
       - name: Set up Node
-        if: steps.node-check.outputs.nvmrc == 'true'
+        if: (github.event_name != 'pull_request_review' || steps.reviewer-auth.outputs.authorized == 'true') && steps.node-check.outputs.nvmrc == 'true'
         uses: actions/setup-node@v6
         with:
           node-version-file: .nvmrc
 
       - name: Configure temporary npmrc for GitHub Packages
-        if: env.NPM_AUTH_CONFIGURED == 'true'
+        if: (github.event_name != 'pull_request_review' || steps.reviewer-auth.outputs.authorized == 'true') && env.NPM_AUTH_CONFIGURED == 'true'
         run: |
           set -euo pipefail
           npmrc="${RUNNER_TEMP}/zip-auth.npmrc"
@@ -197,10 +222,14 @@ jobs:
           echo "NPM_CONFIG_USERCONFIG=${npmrc}" >> "$GITHUB_ENV"
 
       - name: Set up Bun
-        uses: oven-sh/setup-bun@v2
+        if: github.event_name != 'pull_request_review' || steps.reviewer-auth.outputs.authorized == 'true'
+        uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
+        with:
+          bun-version: '1.5.0'
 
       - name: Set up PHP
-        uses: shivammathur/setup-php@v2
+        if: github.event_name != 'pull_request_review' || steps.reviewer-auth.outputs.authorized == 'true'
+        uses: shivammathur/setup-php@eb7c497e18156a6bbabfef1d3a82760b9eda3962 # 2.40.0
         env:
           use_builds_cache: ${{ startsWith(runner.name, 'blacksmith-') && 'true' || '' }}
         with:
@@ -211,6 +240,7 @@ jobs:
 
       - name: Resolve zip name and version
         id: name
+        if: github.event_name != 'pull_request_review' || steps.reviewer-auth.outputs.authorized == 'true'
         uses: $/.github/actions/zip-name
         with:
           production: ${{ env.PRODUCTION }}
@@ -222,6 +252,7 @@ jobs:
 
       - name: Build and package zip
         id: build
+        if: github.event_name != 'pull_request_review' || steps.reviewer-auth.outputs.authorized == 'true'
         uses: $/.github/actions/release-zip
         with:
           version: ${{ steps.name.outputs.version }}
@@ -236,6 +267,7 @@ jobs:
 
       - name: Upload zip artifact
         id: artifact
+        if: steps.build.outcome == 'success'
         uses: actions/upload-artifact@v7
         with:
           path: ${{ steps.build.outputs.zip-path }}
@@ -244,7 +276,7 @@ jobs:
 
       - name: Upload zip to S3
         id: s3-upload
-        if: env.S3_CONFIGURED == 'true'
+        if: steps.build.outcome == 'success' && env.S3_CONFIGURED == 'true'
         env:
           ZIP_PATH: ${{ steps.build.outputs.zip-path }}
           ZIP_FILE: ${{ steps.name.outputs.zip-name }}.zip
@@ -263,7 +295,7 @@ jobs:
 
       - name: Verify PR head has not moved past the built commit
         id: head-check
-        if: github.event.pull_request.number != '' && env.S3_CONFIGURED == 'true'
+        if: steps.build.outcome == 'success' && github.event.pull_request.number != '' && env.S3_CONFIGURED == 'true'
         uses: actions/github-script@v9
         env:
           BUILT_SHA: ${{ env.TARGET_REF }}
@@ -282,7 +314,7 @@ jobs:
             core.setOutput('is-current', String(current))
 
       - name: Post zip link on pull request
-        if: github.event.pull_request.number != '' && env.S3_CONFIGURED == 'true' && steps.head-check.outputs.is-current == 'true'
+        if: steps.build.outcome == 'success' && github.event.pull_request.number != '' && env.S3_CONFIGURED == 'true' && steps.head-check.outputs.is-current == 'true'
         uses: $/.github/actions/pr-comment
         with:
           operation: upsert
@@ -293,7 +325,7 @@ jobs:
             [![Download ${{ env.PRODUCTION == 'yes' && 'Final ' || '' }}ZIP](https://img.shields.io/badge/Download_${{ env.PRODUCTION == 'yes' && 'Final-' || '' }}ZIP-${{ env.PRODUCTION == 'yes' && 'success' || 'blue' }})](${{ inputs.download-url-base }}${{ steps.name.outputs.zip-name }}.zip)
 
       - name: Notify Slack
-        if: env.SLACK_CONFIGURED == 'true' && inputs.slack-webhook-url != '' && inputs.slack-channel != '' && inputs.slack-thread != ''
+        if: steps.build.outcome == 'success' && env.SLACK_CONFIGURED == 'true' && inputs.slack-webhook-url != '' && inputs.slack-channel != '' && inputs.slack-thread != ''
         continue-on-error: true
         env:
           WEBHOOK_URL: ${{ inputs.slack-webhook-url }}
@@ -303,7 +335,15 @@ jobs:
           SECRET: ${{ secrets.slack-secret }}
           RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
         run: |
-          curl -fsS -X POST "$WEBHOOK_URL" \
+          set -euo pipefail
+          case "$WEBHOOK_URL" in
+            https://*) ;;
+            *)
+              echo "::error::slack-webhook-url must use https://."
+              exit 1
+              ;;
+          esac
+          curl -q -fsS --proto '=https' --proto-redir '=https' -X POST "$WEBHOOK_URL" \
             --data-urlencode "channel=$CHANNEL" \
             --data-urlencode "thread=$THREAD" \
             --data-urlencode "file=$FILE" \

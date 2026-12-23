@@ -62,7 +62,22 @@ permissions:
   contents: read
 
 concurrency:
-  group: generate-zip-${{ github.event.pull_request.number || github.run_id }}
+  group: >-
+    generate-zip-${{
+      (
+        (github.event_name == 'pull_request' && github.event.action == 'synchronize') ||
+        (
+          github.event_name == 'pull_request_review' &&
+          github.event.action == 'submitted' &&
+          github.event.review.state == 'approved' &&
+          github.event.review.user.type != 'Bot' &&
+          contains(fromJSON('["OWNER","MEMBER","COLLABORATOR"]'), github.event.review.author_association) &&
+          github.event.pull_request.head.repo.full_name == github.repository
+        )
+      )
+      && github.event.pull_request.number
+      || github.run_id
+    }}
   cancel-in-progress: false
 
 jobs:
@@ -77,6 +92,7 @@ jobs:
       prerelease: ${{ inputs.prerelease || 'dev' }}
       sequence: ${{ inputs.sequence || '' }}
       expected-version: ${{ inputs.expected_version || '' }}
+      slack-webhook-url: ${{ vars.SLACK_PACKAGING_WEBHOOK_URL || '' }}
       slack-channel: ${{ inputs.slack_channel || '' }}
       slack-thread: ${{ inputs.slack_thread || '' }}
     secrets:

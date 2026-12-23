@@ -41,7 +41,7 @@ on:
         description: 'Command that validates shell scripts. Empty string disables the check.'
         required: false
         type: string
-        default: 'shopt -s globstar nullglob && scripts=(**/*.sh) && ([ "${#scripts[@]}" -eq 0 ] || shellcheck "${scripts[@]}")'
+        default: "git ls-files -z -- '*.sh' | xargs -0 -r shellcheck --"
       php-packages-command:
         description: 'Command that validates PHP package names. Empty string disables the check.'
         required: false
@@ -100,6 +100,7 @@ jobs:
             changelog-files:
               - *.php
               - *.js
+              - changelog/*
               - '!tests/*'
 
       - name: Resolve which validations run
@@ -172,7 +173,7 @@ jobs:
           fi
 
           fetch_depth=1
-          if [ "$run_changelog_entry" = "true" ]; then
+          if [ "$run_changelog_entry" = "true" ] || { [ "$run_changelog_validation" = "true" ] && [ "$is_main_target" != "true" ]; }; then
             fetch_depth=0
           fi
 
@@ -223,17 +224,23 @@ jobs:
         if: steps.plan.outputs.changelog-validation == 'true'
         env:
           EVENT_NAME: ${{ github.event_name }}
-          BASE_REF: ${{ github.base_ref || 'main' }}
+          BASE_REF: ${{ github.base_ref || github.event.repository.default_branch || 'main' }}
           CURRENT_REF: ${{ github.ref }}
           IS_MAIN_TARGET: ${{ steps.plan.outputs.is-main-target }}
+          FETCH_DEPTH: ${{ steps.plan.outputs.fetch-depth }}
           CMD: ${{ inputs.changelog-validation-command }}
           GH_TOKEN: ${{ github.token }}
           SERVER_URL: ${{ github.server_url }}
         run: |
           set -euo pipefail
           auth_header="AUTHORIZATION: basic $(printf 'x-access-token:%s' "$GH_TOKEN" | base64 -w0)"
+          echo "::add-mask::${auth_header}"
           git remote set-branches origin "$BASE_REF"
-          git -c "http.${SERVER_URL}/.extraheader=${auth_header}" fetch origin --depth=1
+          fetch_args=(fetch origin)
+          if [ "$FETCH_DEPTH" != "0" ]; then
+            fetch_args+=(--depth=1)
+          fi
+          git -c "http.${SERVER_URL}/.extraheader=${auth_header}" "${fetch_args[@]}"
 
           if [ "$IS_MAIN_TARGET" = "true" ]; then
             echo "Validating changelog for main branch..."
@@ -242,26 +249,28 @@ jobs:
               exit 1
             fi
             if [ "$EVENT_NAME" = "pull_request" ] && [ "$CURRENT_REF" != "refs/heads/main" ]; then
-              if ! git diff --name-only --diff-filter=ACMRTUXB "origin/$BASE_REF" | grep -Pq '^changelog\.txt$'; then
+              changelog_diff=$(git diff --name-only --diff-filter=ACMRTUXB "origin/$BASE_REF" -- changelog.txt)
+              if [ -z "$changelog_diff" ]; then
                 echo "::error::changelog.txt should have changes when merging to main."
                 exit 1
               fi
             fi
             echo "Changelog validation passed for main branch."
           else
-            bash -eo pipefail -c "$CMD \"\$1\"" -- "origin/$BASE_REF"
+            env -u GH_TOKEN bash -eo pipefail -c "$CMD \"\$1\"" -- "origin/$BASE_REF"
           fi
 
       - name: Validate new changelog entry
         if: steps.plan.outputs.changelog-entry == 'true'
         env:
-          BASE_REF: ${{ github.base_ref || 'main' }}
+          BASE_REF: ${{ github.base_ref || github.event.repository.default_branch || 'main' }}
           CMD: ${{ inputs.changelog-entry-command }}
           GH_TOKEN: ${{ github.token }}
           SERVER_URL: ${{ github.server_url }}
         run: |
           set -euo pipefail
           auth_header="AUTHORIZATION: basic $(printf 'x-access-token:%s' "$GH_TOKEN" | base64 -w0)"
+          echo "::add-mask::${auth_header}"
           git remote set-branches origin "$BASE_REF"
           git -c "http.${SERVER_URL}/.extraheader=${auth_header}" fetch origin
-          bash -eo pipefail -c "$CMD \"\$1\"" -- "origin/$BASE_REF"
+          env -u GH_TOKEN bash -eo pipefail -c "$CMD \"\$1\"" -- "origin/$BASE_REF"
