@@ -21,7 +21,7 @@ describe("run-slic-suites helpers", () => {
     expect(() => parseSuites("wpunit,wpunit")).toThrow(/Duplicate suite name/);
   });
 
-  test("splitArgs handles whitespace, empty quoted values, and errors", () => {
+  test("splitArgs handles whitespace, empty quoted values, namespaces, and errors", () => {
     expect(splitArgs('--ext DotReporter --group "slow tests" --empty ""')).toEqual([
       "--ext",
       "DotReporter",
@@ -29,6 +29,12 @@ describe("run-slic-suites helpers", () => {
       "slow tests",
       "--empty",
       "",
+    ]);
+    expect(splitArgs('--ext "My\\Custom\\Extension" --label "a \\"quoted\\" \\\\path"')).toEqual([
+      "--ext",
+      "My\\Custom\\Extension",
+      "--label",
+      'a "quoted" \\path',
     ]);
     expect(() => splitArgs('--group "unterminated')).toThrow(/Unterminated quote/);
     expect(() => splitArgs("--trailing \\")).toThrow(/Trailing backslash/);
@@ -122,8 +128,17 @@ case "$cmd" in
     ;;
   run)
     suite="$1"
+    shift || true
+    xml_file="report.xml"
+    for arg in "$@"; do
+      case "$arg" in
+        --xml=*) xml_file="\${arg#--xml=}" ;;
+      esac
+    done
     mkdir -p "${outputDir}"
-    printf '<testsuite name="%s" tests="1"/>\\n' "$suite" > "${outputDir}/report.xml"
+    if [ -z "\${NO_XML_REPORT:-}" ]; then
+      printf '<testsuite name="%s" tests="1"/>\\n' "$suite" > "${outputDir}/$xml_file"
+    fi
     printf 'suite %s ran\\n' "$suite"
     if [ "$suite" = "integration" ]; then
       echo "<?php // dirty" > "${muPlugins}/dirty-from-integration.php"
@@ -298,27 +313,53 @@ esac
     expect(leftoverSql).toEqual([]);
   });
 
-  test("refuses unsafe output-path (workspace root, project root, parent of project, non-output tests dir, outside workspace, or symlinked ancestor)", () => {
+  test("refuses unsafe output-path (workspace root, project root, parent of project, non-output tests or OutputFormatter dir, outside workspace, or symlinked ancestor)", () => {
     const testsDir = path.join(projectDir, "tests");
     const keepFile = path.join(testsDir, "ImportantTest.php");
     fs.writeFileSync(keepFile, "<?php // must survive\n");
+    const outputFormatterDir = path.join(projectDir, "src", "OutputFormatter");
+    fs.mkdirSync(outputFormatterDir, { recursive: true });
+    const formatterFile = path.join(outputFormatterDir, "Formatter.php");
+    fs.writeFileSync(formatterFile, "<?php // must survive\n");
 
     expect(() => resolveSafeOutputDir(".", projectDir, tmp, runnerTemp)).toThrow(/unsafe output-path/);
     expect(() => resolveSafeOutputDir(projectDir, projectDir, tmp, runnerTemp)).toThrow(/unsafe output-path/);
     expect(() => resolveSafeOutputDir(path.dirname(projectDir), projectDir, tmp, runnerTemp)).toThrow(/unsafe output-path/);
     expect(() => resolveSafeOutputDir(testsDir, projectDir, tmp, runnerTemp)).toThrow(/non-output directory/);
+    expect(() => resolveSafeOutputDir(outputFormatterDir, projectDir, tmp, runnerTemp)).toThrow(/non-output directory/);
+    expect(() => runQuiet({ INPUT_OUTPUT_PATH: outputFormatterDir })).toThrow(/non-output directory/);
     expect(() => resolveSafeOutputDir("/tmp/outside-everything", projectDir, tmp, runnerTemp)).toThrow(/non-output directory|outside workspace/);
     const linkDir = path.join(projectDir, "linked-tests");
     fs.symlinkSync("/tmp", linkDir);
     expect(() => resolveSafeOutputDir(path.join(linkDir, "_output"), projectDir, tmp, runnerTemp)).toThrow(/symlinked/);
     expect(fs.existsSync(keepFile)).toBe(true);
+    expect(fs.existsSync(formatterFile)).toBe(true);
   });
 
-  test("suite named failures does not collide with failureDir and warns when no report.xml is written", () => {
+  test("suite named failures does not collide with failureDir", () => {
     const { result: res } = runQuiet({ INPUT_SUITES: "failures" });
     expect(res.exitCode).toBe(0);
     expect(fs.existsSync(path.join(res.junitDir, "failures", "report.xml"))).toBe(true);
     expect(fs.existsSync(path.join(res.failureDir, "report.xml"))).toBe(false);
+  });
+
+  test("warns when a passing suite writes no XML report", () => {
+    const { result: res, logs } = runQuiet({ INPUT_SUITES: "wpunit", NO_XML_REPORT: "1" });
+    expect(res.exitCode).toBe(0);
+    expect(fs.existsSync(path.join(res.junitDir, "wpunit", "report.xml"))).toBe(false);
+    expect(logs).toContain("::warning::Suite 'wpunit' passed without writing report.xml.");
+  });
+
+  test("stages custom --xml=custom.xml report per suite and removes workspace copy between suites", () => {
+    const { result: res } = runQuiet({
+      INPUT_SUITES: "integration,wpunit",
+      INPUT_SUITE_ARGS: "--xml=custom.xml",
+    });
+    expect(res.exitCode).toBe(0);
+    expect(fs.readFileSync(path.join(res.junitDir, "integration", "report.xml"), "utf8")).toContain('name="integration"');
+    expect(fs.readFileSync(path.join(res.junitDir, "wpunit", "report.xml"), "utf8")).toContain('name="wpunit"');
+    expect(fs.existsSync(path.join(outputDir, "custom.xml"))).toBe(false);
+    expect(() => runQuiet({ INPUT_SUITE_ARGS: "--xml=../escape.xml" })).toThrow(/Invalid --xml filename/);
   });
 
   test("fails when target switch cannot be verified by second slic using", () => {

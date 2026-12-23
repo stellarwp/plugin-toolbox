@@ -67,16 +67,27 @@ export function splitArgs(raw: string): string[] {
       escape = false;
       continue;
     }
-    if (ch === "\\" && quote !== "'") {
-      escape = true;
-      continue;
-    }
-    if (quote) {
-      if (ch === quote) {
+    if (quote === '"') {
+      if (ch === "\\" && i + 1 < raw.length && (raw[i + 1] === '"' || raw[i + 1] === "\\")) {
+        current += raw[i + 1];
+        i++;
+      } else if (ch === '"') {
         quote = null;
       } else {
         current += ch;
       }
+      continue;
+    }
+    if (quote === "'") {
+      if (ch === "'") {
+        quote = null;
+      } else {
+        current += ch;
+      }
+      continue;
+    }
+    if (ch === "\\") {
+      escape = true;
       continue;
     }
     if (ch === "'" || ch === '"') {
@@ -103,6 +114,35 @@ export function splitArgs(raw: string): string[] {
     args.push(current);
   }
   return args;
+}
+
+export function extractXmlReportFilename(extraArgs: string[]): { hasXmlArg: boolean; filename: string } {
+  let hasXmlArg = false;
+  let filename = "report.xml";
+  for (const arg of extraArgs) {
+    if (arg === "--xml") {
+      hasXmlArg = true;
+      filename = "report.xml";
+    } else if (arg.startsWith("--xml=")) {
+      hasXmlArg = true;
+      const custom = arg.slice("--xml=".length);
+      if (custom === "") {
+        filename = "report.xml";
+      } else {
+        if (
+          custom === "." ||
+          custom === ".." ||
+          custom.includes("/") ||
+          custom.includes("\\") ||
+          custom.includes("\0")
+        ) {
+          throw new Error(`Invalid --xml filename '${custom}': must be a plain filename inside the output directory.`);
+        }
+        filename = custom;
+      }
+    }
+  }
+  return { hasXmlArg, filename };
 }
 
 function assertNotSymlink(targetPath: string, label: string): fs.Stats {
@@ -176,7 +216,7 @@ export function resolveSafeOutputDir(
   }
 
   const base = path.basename(candidate);
-  const isDedicatedName = /^_?output/i.test(base) || /[-_]output$/i.test(base);
+  const isDedicatedName = /^(_output|output|test-output|tests-output|codeception-output)$/i.test(base);
 
   if (isSubpath(realRunnerTemp, candidate)) {
     assertNoSymlinkBetween(realRunnerTemp, candidate, "output-path");
@@ -270,14 +310,19 @@ export function clearDirSafe(dir: string, label: string): void {
  * Moves `<outputDir>/report.xml` into `<junitRoot>/<suite>/report.xml` and removes the workspace
  * copy so Blacksmith JUnit reporting counts every test exactly 1x.
  */
-export function stageJunitReport(outputDir: string, junitRoot: string, suite: string): boolean {
+export function stageJunitReport(
+  outputDir: string,
+  junitRoot: string,
+  suite: string,
+  xmlFilename = "report.xml",
+): boolean {
   if (!fs.existsSync(outputDir)) return false;
   const outStat = fs.lstatSync(outputDir);
   if (outStat.isSymbolicLink() || !outStat.isDirectory()) {
     throw new Error(`Refusing to stage JUnit report from non-directory output path: ${outputDir}`);
   }
 
-  const reportSrc = path.join(outputDir, "report.xml");
+  const reportSrc = path.join(outputDir, xmlFilename);
   let reportStat: fs.Stats;
   try {
     reportStat = fs.lstatSync(reportSrc);
@@ -287,7 +332,7 @@ export function stageJunitReport(outputDir: string, junitRoot: string, suite: st
   }
 
   if (reportStat.isSymbolicLink() || !reportStat.isFile()) {
-    throw new Error(`Refusing to stage non-regular report.xml: ${reportSrc}`);
+    throw new Error(`Refusing to stage non-regular ${xmlFilename}: ${reportSrc}`);
   }
 
   const destDir = path.join(junitRoot, suite);
@@ -469,7 +514,7 @@ export function runBatch(
   let firstFailureCode = 0;
   const artifactName = buildArtifactName(target, invocationId, env);
 
-  const hasXmlArg = extraArgs.some((a) => a === "--xml" || a.startsWith("--xml="));
+  const { hasXmlArg, filename: xmlFilename } = extractXmlReportFilename(extraArgs);
 
   try {
     if (isolate) {
@@ -540,9 +585,9 @@ export function runBatch(
         const durationMs = Date.now() - started;
 
         assertNoSymlinkBetween(outputTarget.root, outputDir, "output-path");
-        const stagedJunit = stageJunitReport(outputDir, junitDir, suite);
+        const stagedJunit = stageJunitReport(outputDir, junitDir, suite, xmlFilename);
         if (!stagedJunit && res.exitCode === 0) {
-          writeLog(`::warning::Suite '${suite}' passed without writing report.xml.\n`);
+          writeLog(`::warning::Suite '${suite}' passed without writing ${xmlFilename}.\n`);
         }
 
         if (res.exitCode === 0) {
