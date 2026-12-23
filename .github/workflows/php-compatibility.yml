@@ -169,7 +169,7 @@ jobs:
         uses: actions/cache/restore@v6
         with:
           path: ${{ runner.temp }}/phpcompat-tools/vendor
-          key: v2-phpcompat-${{ runner.os }}-php${{ inputs.php-version }}-${{ inputs.phpcompatibility-version }}
+          key: v3-phpcompat-${{ runner.os }}-php${{ inputs.php-version }}-${{ inputs.phpcompatibility-version }}
 
       - name: Install PHPCS and PHPCompatibility in an isolated directory
         id: install-phpcompat
@@ -185,6 +185,7 @@ jobs:
           composer config --no-plugins allow-plugins.dealerdirect/phpcodesniffer-composer-installer true
           composer require --no-interaction --no-progress \
             squizlabs/php_codesniffer \
+            dealerdirect/phpcodesniffer-composer-installer \
             "phpcompatibility/php-compatibility:${PHPCOMPAT_VERSION}"
 
       - name: Save isolated PHPCS and PHPCompatibility tools cache

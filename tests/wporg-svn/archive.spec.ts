@@ -210,6 +210,9 @@ describe("wporg-svn archive", () => {
     for (const [first, second] of pairs) {
       assertRejected({ ...PLUGIN, [first]: "1", [second]: "2" }, /duplicate|conflict/);
     }
+    const root = extractEntries({ ...PLUGIN, "assets/i.txt": "latin-i", "assets/\u0131.txt": "dotless-i" });
+    expect(read(root, "assets/i.txt")).toEqual(Buffer.from("latin-i"));
+    expect(read(root, "assets/\u0131.txt")).toEqual(Buffer.from("dotless-i"));
   });
 
   test("preserves leading UTF-8 BOM in filenames instead of silently stripping it", () => {

@@ -129,17 +129,19 @@ export function parseXml(input: string): XmlNode {
     pos = end + 2;
   }
 
-  function skipMisc(): void {
+  function skipMisc(allowDoctype: boolean): void {
+    let sawDoctype = false;
     while (pos < len) {
       skipWs();
       if (src.startsWith("<?", pos)) {
         skipPI();
       } else if (src.startsWith("<!--", pos)) {
         skipComment();
-      } else if (src.startsWith("<!DOCTYPE", pos)) {
+      } else if (allowDoctype && !sawDoctype && src.startsWith("<!DOCTYPE", pos)) {
         const end = src.indexOf(">", pos + 9);
         if (end === -1) throw new XmlParseError("unterminated DOCTYPE");
         pos = end + 1;
+        sawDoctype = true;
       } else {
         break;
       }
@@ -254,12 +256,12 @@ export function parseXml(input: string): XmlNode {
     pos = xmlDecl[0].length;
   }
 
-  skipMisc();
+  skipMisc(true);
   if (pos >= len || src[pos] !== "<") {
     throw new XmlParseError("missing root element");
   }
   const root = parseElement();
-  skipMisc();
+  skipMisc(false);
   if (pos !== len) {
     throw new XmlParseError("unexpected trailing content");
   }

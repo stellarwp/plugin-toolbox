@@ -333,6 +333,8 @@ jobs:
             frontend:
               - *.js
               - *.jsx
+              - *.ts
+              - *.tsx
               - *.css
               - *.scss
 

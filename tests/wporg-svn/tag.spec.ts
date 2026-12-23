@@ -177,8 +177,7 @@ describeSvn("wporg-svn tag", () => {
     expect(treesEqual(h.repo.tree("tags/1.1"), expectedTree(NEXT))).toBe(true);
   });
 
-  test("Info-ZIP archives keep non-ASCII names", async () => {
-    if (!Bun.which("zip")) return;
+  test.skipIf(!Bun.which("zip"))("Info-ZIP archives keep non-ASCII names", async () => {
     const source = fs.mkdtempSync(path.join(h.tmp, "info-zip-src-"));
     for (const [rel, data] of Object.entries(asBytes(NEXT))) {
       if (rel.endsWith("/")) {

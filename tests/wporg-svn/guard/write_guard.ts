@@ -130,5 +130,8 @@ if (import.meta.main) {
     stdout: "inherit",
     stderr: "inherit",
   });
-  process.exit(proc.exitCode);
+  if (proc.signalCode) {
+    process.kill(process.pid, proc.signalCode);
+  }
+  process.exit(proc.exitCode ?? 1);
 }

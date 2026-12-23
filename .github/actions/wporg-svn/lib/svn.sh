@@ -154,6 +154,7 @@ prepare() {
 	fi
 	BASE="$root/$SLUG"
 	WORK=$(mktemp -d "${tmp%/}/wporg-svn.XXXXXXXX")
+	WORK=$(cd "$WORK" && pwd -P)
 	mkdir "$WORK/svn-config"
 	printf '[auth]\npassword-stores =\n[miscellany]\nenable-auto-props = no\n' >"$WORK/svn-config/config"
 	# Bulk updates: one streamed response per checkout or export instead of one

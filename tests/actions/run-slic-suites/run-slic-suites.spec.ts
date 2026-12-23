@@ -214,16 +214,16 @@ esac
     };
   }
 
-  function runQuiet(overrides: Record<string, string | undefined> = {}) {
+  async function runQuiet(overrides: Record<string, string | undefined> = {}) {
     let logs = "";
-    const result = runBatch(baseEnv(overrides), (s) => {
+    const result = await runBatch(baseEnv(overrides), (s) => {
       logs += s;
     });
     return { result, logs };
   }
 
-  test("runs all suites with DB isolation, mu-plugins restore, 1x JUnit dedup, and summary table", () => {
-    const { result: res, logs } = runQuiet({ INPUT_SUITE_ARGS: "--ext DotReporter", INPUT_DEBUG: "true" });
+  test("runs all suites with DB isolation, mu-plugins restore, 1x JUnit dedup, and summary table", async () => {
+    const { result: res, logs } = await runQuiet({ INPUT_SUITE_ARGS: "--ext DotReporter", INPUT_DEBUG: "true" });
     expect(logs).toContain("::group::Suite integration");
     expect(logs).toContain("::endgroup::");
 
@@ -266,8 +266,8 @@ esac
     expect(summary).toContain("| `snapshot` | PASS |");
   });
 
-  test("continues remaining suites on middle-suite failure and skips symlinks in failure _output", () => {
-    const { result: res, logs } = runQuiet({
+  test("continues remaining suites on middle-suite failure and skips symlinks in failure _output", async () => {
+    const { result: res, logs } = await runQuiet({
       FAIL_SUITE: "wpunit",
       SYMLINK_IN_OUTPUT: "1",
       INPUT_FAIL_FAST: "false",
@@ -295,8 +295,8 @@ esac
     expect(out).toContain("has-failures=true\n");
   });
 
-  test("records mid-batch DB reset failure and still writes summary and GITHUB_OUTPUT", () => {
-    const { result: res } = runQuiet({ FAIL_SUITE: "integration", FAIL_DB_RESET: "1" });
+  test("records mid-batch DB reset failure and still writes summary and GITHUB_OUTPUT", async () => {
+    const { result: res } = await runQuiet({ FAIL_SUITE: "integration", FAIL_DB_RESET: "1" });
     expect(res.exitCode).toBe(2);
     expect(res.failedSuites).toEqual(["integration", "wpunit", "snapshot"]);
 
@@ -308,8 +308,8 @@ esac
     expect(fs.existsSync(path.join(res.failureDir, "integration", "output.log"))).toBe(true);
   });
 
-  test("stops after middle-suite failure when fail-fast is true and marks remaining suites SKIPPED", () => {
-    const { result: res } = runQuiet({ FAIL_SUITE: "wpunit", INPUT_FAIL_FAST: "true" });
+  test("stops after middle-suite failure when fail-fast is true and marks remaining suites SKIPPED", async () => {
+    const { result: res } = await runQuiet({ FAIL_SUITE: "wpunit", INPUT_FAIL_FAST: "true" });
 
     expect(res.exitCode).toBe(2);
     expect(res.failedSuites).toEqual(["wpunit"]);
@@ -323,14 +323,14 @@ esac
     expect(calls).not.toContain("run snapshot");
   });
 
-  test("refuses symlinked entries inside wp-content/mu-plugins and cleans up DB snapshot", () => {
+  test("refuses symlinked entries inside wp-content/mu-plugins and cleans up DB snapshot", async () => {
     fs.symlinkSync("/etc/hosts", path.join(muPlugins, "evil-link.php"));
-    expect(() => runQuiet()).toThrow(/Refusing to operate on symlinked/);
+    await expect(runQuiet()).rejects.toThrow(/Refusing to operate on symlinked/);
     const leftoverSql = fs.readdirSync(wpContent).filter((f) => f.endsWith(".sql"));
     expect(leftoverSql).toEqual([]);
   });
 
-  test("refuses unsafe output-path (workspace root, project root, parent of project, non-output tests or OutputFormatter dir, outside workspace, or symlinked ancestor)", () => {
+  test("refuses unsafe output-path (workspace root, workspace ancestor, project root, parent of project, non-output tests or OutputFormatter dir, outside workspace, or symlinked ancestor)", async () => {
     const testsDir = path.join(projectDir, "tests");
     const keepFile = path.join(testsDir, "ImportantTest.php");
     fs.writeFileSync(keepFile, "<?php // must survive\n");
@@ -340,11 +340,14 @@ esac
     fs.writeFileSync(formatterFile, "<?php // must survive\n");
 
     expect(() => resolveSafeOutputDir(".", projectDir, tmp, runnerTemp)).toThrow(/unsafe output-path/);
+    const nestedWs = path.join(tmp, "parent", "ws");
+    fs.mkdirSync(nestedWs, { recursive: true });
+    expect(() => resolveSafeOutputDir("..", null, nestedWs, tmp)).toThrow(/unsafe output-path/);
     expect(() => resolveSafeOutputDir(projectDir, projectDir, tmp, runnerTemp)).toThrow(/unsafe output-path/);
     expect(() => resolveSafeOutputDir(path.dirname(projectDir), projectDir, tmp, runnerTemp)).toThrow(/unsafe output-path/);
     expect(() => resolveSafeOutputDir(testsDir, projectDir, tmp, runnerTemp)).toThrow(/non-output directory/);
     expect(() => resolveSafeOutputDir(outputFormatterDir, projectDir, tmp, runnerTemp)).toThrow(/non-output directory/);
-    expect(() => runQuiet({ INPUT_OUTPUT_PATH: outputFormatterDir })).toThrow(/non-output directory/);
+    await expect(runQuiet({ INPUT_OUTPUT_PATH: outputFormatterDir })).rejects.toThrow(/non-output directory/);
     expect(() => resolveSafeOutputDir("/tmp/outside-everything", projectDir, tmp, runnerTemp)).toThrow(/non-output directory|outside workspace/);
     const linkDir = path.join(projectDir, "linked-tests");
     fs.symlinkSync("/tmp", linkDir);
@@ -353,7 +356,7 @@ esac
     expect(fs.existsSync(formatterFile)).toBe(true);
   });
 
-  test("enforces dedicated output-dir check even when workspace lives inside RUNNER_TEMP (overlapping roots)", () => {
+  test("enforces dedicated output-dir check even when workspace lives inside RUNNER_TEMP (overlapping roots)", async () => {
     const srcDir = path.join(projectDir, "src");
     fs.mkdirSync(srcDir, { recursive: true });
     const appFile = path.join(srcDir, "app.php");
@@ -361,7 +364,7 @@ esac
 
     // tmp is an ancestor of projectDir, simulating RUNNER_TEMP unset (falling back to /tmp)
     expect(() => resolveSafeOutputDir(srcDir, projectDir, tmp, tmp)).toThrow(/non-output directory/);
-    expect(() => runQuiet({ RUNNER_TEMP: tmp, INPUT_OUTPUT_PATH: srcDir })).toThrow(/non-output directory/);
+    await expect(runQuiet({ RUNNER_TEMP: tmp, INPUT_OUTPUT_PATH: srcDir })).rejects.toThrow(/non-output directory/);
     expect(fs.existsSync(appFile)).toBe(true);
     // Outermost trusted ancestor (tmp) is returned as validation root for both explicit and default output-path
     const explicitTarget = resolveSafeOutputDir(outputDir, projectDir, tmp, tmp);
@@ -371,15 +374,15 @@ esac
     expect(defaultTarget.dir).toBe(explicitTarget.dir);
   });
 
-  test("preserves baseline DB snapshot outside wp-content even if a suite deletes wp-content/*.sql", () => {
-    const { result: res } = runQuiet({ WIPE_WP_CONTENT_SQL: "1" });
+  test("preserves baseline DB snapshot outside wp-content even if a suite deletes wp-content/*.sql", async () => {
+    const { result: res } = await runQuiet({ WIPE_WP_CONTENT_SQL: "1" });
     expect(res.exitCode).toBe(0);
     expect(res.results.map((r) => r.status)).toEqual(["PASS", "PASS", "PASS"]);
     expect(fs.readdirSync(wpContent).filter((f) => f.endsWith(".sql"))).toEqual([]);
   });
 
-  test("fail-fast still skips remaining suites when failure artifact directory cannot be written", () => {
-    const { result: res, logs } = runQuiet({
+  test("fail-fast still skips remaining suites when failure artifact directory cannot be written", async () => {
+    const { result: res, logs } = await runQuiet({
       FAIL_SUITE: "integration",
       INPUT_FAIL_FAST: "true",
       LOCK_FAILURE_DIR: "1",
@@ -393,22 +396,22 @@ esac
     ]);
   });
 
-  test("suite named failures does not collide with failureDir", () => {
-    const { result: res } = runQuiet({ INPUT_SUITES: "failures" });
+  test("suite named failures does not collide with failureDir", async () => {
+    const { result: res } = await runQuiet({ INPUT_SUITES: "failures" });
     expect(res.exitCode).toBe(0);
     expect(fs.existsSync(path.join(res.junitDir, "failures", "report.xml"))).toBe(true);
     expect(fs.existsSync(path.join(res.failureDir, "report.xml"))).toBe(false);
   });
 
-  test("warns when a passing suite writes no XML report", () => {
-    const { result: res, logs } = runQuiet({ INPUT_SUITES: "wpunit", NO_XML_REPORT: "1" });
+  test("warns when a passing suite writes no XML report", async () => {
+    const { result: res, logs } = await runQuiet({ INPUT_SUITES: "wpunit", NO_XML_REPORT: "1" });
     expect(res.exitCode).toBe(0);
     expect(fs.existsSync(path.join(res.junitDir, "wpunit", "report.xml"))).toBe(false);
     expect(logs).toContain("::warning::Suite 'wpunit' passed without writing report.xml.");
   });
 
-  test("stages custom --xml=custom.xml report per suite and removes workspace copy between suites", () => {
-    const { result: res } = runQuiet({
+  test("stages custom --xml=custom.xml report per suite and removes workspace copy between suites", async () => {
+    const { result: res } = await runQuiet({
       INPUT_SUITES: "integration,wpunit",
       INPUT_SUITE_ARGS: "--xml=custom.xml",
     });
@@ -416,20 +419,20 @@ esac
     expect(fs.readFileSync(path.join(res.junitDir, "integration", "report.xml"), "utf8")).toContain('name="integration"');
     expect(fs.readFileSync(path.join(res.junitDir, "wpunit", "report.xml"), "utf8")).toContain('name="wpunit"');
     expect(fs.existsSync(path.join(outputDir, "custom.xml"))).toBe(false);
-    expect(() => runQuiet({ INPUT_SUITE_ARGS: "--xml=../escape.xml" })).toThrow(/Invalid --xml filename/);
+    await expect(runQuiet({ INPUT_SUITE_ARGS: "--xml=../escape.xml" })).rejects.toThrow(/Invalid --xml filename/);
   });
 
-  test("fails when target switch cannot be verified by second slic using", () => {
-    expect(() => runQuiet({ INITIAL_TARGET: "other", FAIL_SECOND_USING: "1" })).toThrow(/slic using failed after selecting/);
+  test("fails when target switch cannot be verified by second slic using", async () => {
+    await expect(runQuiet({ INITIAL_TARGET: "other", FAIL_SECOND_USING: "1" })).rejects.toThrow(/slic using failed after selecting/);
   });
 
-  test("fails clearly when slic cannot resolve project path and no output-path is supplied", () => {
-    expect(() => runQuiet({ NO_PROJECT_PATH: "1", SLIC_TOOLBOX_TARGET: "site" })).toThrow(/did not report the project path/);
+  test("fails clearly when slic cannot resolve project path and no output-path is supplied", async () => {
+    await expect(runQuiet({ NO_PROJECT_PATH: "1", SLIC_TOOLBOX_TARGET: "site" })).rejects.toThrow(/did not report the project path/);
   });
 
-  test("allocates distinct directories across repeated invocations in the same job", () => {
-    const first = runQuiet({ INPUT_SUITES: "wpunit" }).result;
-    const second = runQuiet({ INPUT_SUITES: "wpunit" }).result;
+  test("allocates distinct directories across repeated invocations in the same job", async () => {
+    const first = (await runQuiet({ INPUT_SUITES: "wpunit" })).result;
+    const second = (await runQuiet({ INPUT_SUITES: "wpunit" })).result;
     expect(first.junitDir).not.toBe(second.junitDir);
     expect(first.artifactName).not.toBe(second.artifactName);
   });
@@ -441,16 +444,16 @@ esac
     );
   });
 
-  test("fails cleanly when SLIC_BIN is missing", () => {
-    expect(() => runQuiet({ SLIC_BIN: "" })).toThrow(/SLIC_BIN is not set/);
+  test("fails cleanly when SLIC_BIN is missing", async () => {
+    await expect(runQuiet({ SLIC_BIN: "" })).rejects.toThrow(/SLIC_BIN is not set/);
   });
 
-  test("fails cleanly when target is missing", () => {
-    expect(() => runQuiet({ SLIC_TOOLBOX_TARGET: "", INPUT_TARGET: "" })).toThrow(/No slic target/);
+  test("fails cleanly when target is missing", async () => {
+    await expect(runQuiet({ SLIC_TOOLBOX_TARGET: "", INPUT_TARGET: "" })).rejects.toThrow(/No slic target/);
   });
 
-  test("skips DB snapshot overhead when running a single suite", () => {
-    const { result: res } = runQuiet({ INPUT_SUITES: "wpunit" });
+  test("skips DB snapshot overhead when running a single suite", async () => {
+    const { result: res } = await runQuiet({ INPUT_SUITES: "wpunit" });
     expect(res.exitCode).toBe(0);
     const calls = fs.readFileSync(callsLog, "utf8");
     expect(calls).not.toContain("wp db export");

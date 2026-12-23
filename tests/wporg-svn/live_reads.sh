@@ -19,8 +19,8 @@ echo "revision=$R"
 svn_kind "$BASE/trunk" readme.txt "$R"
 echo "trunk-readme=$REPLY"
 svn_cat "$BASE/trunk/readme.txt" "$R" "$WORK/readme.txt"
-S=$(bun "$LIB_DIR/release.ts" stable-tag "$WORK/readme.txt")
-bun "$LIB_DIR/release.ts" version "$S" || fail "the Stable Tag is not numeric"
+S=$(run_bun "$LIB_DIR/release.ts" stable-tag "$WORK/readme.txt")
+run_bun "$LIB_DIR/release.ts" version "$S" || fail "the Stable Tag is not numeric"
 echo "stable=$S"
 svn_kind "$BASE/tags" "$S" "$R"
 echo "stable-kind=$REPLY"

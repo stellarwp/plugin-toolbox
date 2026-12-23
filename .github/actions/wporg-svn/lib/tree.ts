@@ -159,7 +159,7 @@ class Svn {
       const errText = new TextDecoder("utf-8", { fatal: false }).decode(proc.stderr).trim();
       throw new TreeError(`svn ${args[0]} failed: ${errText.slice(-300)}`);
     }
-    return new TextDecoder("utf-8", { fatal: false }).decode(proc.stdout);
+    return new TextDecoder("utf-8", { fatal: true }).decode(proc.stdout);
   }
 
   status(wc: string): StatusEntry[] {

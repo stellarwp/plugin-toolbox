@@ -107,6 +107,7 @@ describeLive("wporg-svn live reads", () => {
 
 describeLive("wporg-svn live mirror release", () => {
   test("real releases through all three actions", async () => {
+    let tested = 0;
     for (const slug of MIRROR) {
       const h = new ActionHarness(slug);
       try {
@@ -133,6 +134,7 @@ describeLive("wporg-svn live mirror release", () => {
         if (stableTag(fs.readFileSync(path.join(exported, "readme.txt"))) !== previous) {
           continue;
         }
+        tested++;
         const local = new Repo(work, h.env, slug);
         local.svn(["import", "-q", "--no-ignore", "--no-auto-props", "-m", "seed", exported, local.url("seed")]);
         local.mucc(["rm", local.url("trunk"), "mv", local.url("seed"), local.url("trunk")]);
@@ -157,5 +159,6 @@ describeLive("wporg-svn live mirror release", () => {
         h.cleanup();
       }
     }
+    expect(tested).toBeGreaterThan(0);
   });
 });

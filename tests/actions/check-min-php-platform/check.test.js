@@ -20,6 +20,8 @@ describe('check-min-php-platform', () => {
       assert.equal(minimumFromConstraint('>=7.4'), '7.4.0')
       assert.equal(minimumFromConstraint('>= 7.4.0'), '7.4.0')
       assert.equal(minimumFromConstraint('^7.4'), '7.4.0')
+      assert.equal(minimumFromConstraint('^7.4@stable'), '7.4.0')
+      assert.equal(minimumFromConstraint('>=8.1@RC'), '8.1.0')
       assert.equal(minimumFromConstraint('^7.4 || ^8.0'), '7.4.0')
       assert.equal(minimumFromConstraint('^8.0 || ^7.4'), '7.4.0')
       assert.equal(minimumFromConstraint('~7.4.2'), '7.4.2')

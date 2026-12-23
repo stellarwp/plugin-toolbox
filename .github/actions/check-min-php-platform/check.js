@@ -9,7 +9,10 @@ const fs = require('node:fs')
 const path = require('node:path')
 
 function parseVersionToken(raw) {
-  const cleaned = String(raw).trim().replace(/^v/i, '')
+  const cleaned = String(raw)
+    .trim()
+    .replace(/^v/i, '')
+    .replace(/@(?:dev|alpha|beta|rc|stable)$/i, '')
   const match = /^(\d+)(?:\.(\d+|[*xX]))?(?:\.(\d+|[*xX]))?(?:\.(\d+|[*xX]))?(?:[-+].*)?$/.exec(cleaned)
   if (!match) {
     return null

@@ -210,8 +210,15 @@ export function resolveSafeOutputDir(
   if (realProject && (candidate === realProject || isSubpath(candidate, realProject))) {
     throw new Error(`Refusing to clear unsafe output-path (cannot be project root or an ancestor of it): ${candidate}`);
   }
-  if (candidate === path.parse(candidate).root || candidate === realWorkspace || candidate === realRunnerTemp) {
-    throw new Error(`Refusing to clear unsafe output-path (cannot be root, workspace, or RUNNER_TEMP): ${candidate}`);
+  if (
+    candidate === path.parse(candidate).root ||
+    candidate === realWorkspace ||
+    candidate === realRunnerTemp ||
+    isSubpath(candidate, realWorkspace)
+  ) {
+    throw new Error(
+      `Refusing to clear unsafe output-path (cannot be root, workspace, RUNNER_TEMP, or an ancestor of the workspace): ${candidate}`,
+    );
   }
 
   const base = path.basename(candidate);
@@ -367,33 +374,40 @@ export function formatSummaryMarkdown(target: string, phpVersion: string, result
   return `${lines.join("\n")}\n`;
 }
 
-function runCommand(
+async function runCommand(
   cmd: string[],
   env: Record<string, string | undefined>,
   streamLog?: (s: string) => void,
-): { exitCode: number; output: string } {
-  const proc = Bun.spawnSync(cmd, {
+): Promise<{ exitCode: number; output: string }> {
+  const proc = Bun.spawn(cmd, {
     env: env as Record<string, string>,
     stdout: "pipe",
     stderr: "pipe",
   });
-  const stdout = new TextDecoder().decode(proc.stdout);
-  const stderr = new TextDecoder().decode(proc.stderr);
-  const combined = stdout + stderr;
-  if (streamLog) {
-    if (stdout) streamLog(stdout);
-    if (stderr) streamLog(stderr);
-  }
-  return { exitCode: proc.exitCode ?? 1, output: combined };
+  let output = "";
+  const forward = async (stream: ReadableStream<Uint8Array>) => {
+    const decoder = new TextDecoder();
+    for await (const chunk of stream) {
+      const text = decoder.decode(chunk, { stream: true });
+      output += text;
+      streamLog?.(text);
+    }
+    const tail = decoder.decode();
+    output += tail;
+    if (tail) streamLog?.(tail);
+  };
+  await Promise.all([forward(proc.stdout), forward(proc.stderr)]);
+  const exitCode = await proc.exited;
+  return { exitCode: exitCode ?? 1, output };
 }
 
-function selectTargetAndResolvePath(
+async function selectTargetAndResolvePath(
   slicBin: string,
   target: string,
   env: Record<string, string | undefined>,
   writeLog: (s: string) => void,
-): string | null {
-  const usingRes = runCommand([slicBin, "using"], env);
+): Promise<string | null> {
+  const usingRes = await runCommand([slicBin, "using"], env);
   if (usingRes.exitCode !== 0) {
     throw new Error(`slic using failed (exit ${usingRes.exitCode}): ${usingRes.output.trim()}`);
   }
@@ -402,11 +416,11 @@ function selectTargetAndResolvePath(
   let targetOutput = cleanUsing;
 
   if (!currentMatch || currentMatch[1].trim() !== target) {
-    const useRes = runCommand([slicBin, "use", target], env, writeLog);
+    const useRes = await runCommand([slicBin, "use", target], env, writeLog);
     if (useRes.exitCode !== 0) {
       throw new Error(`slic use ${target} failed (exit ${useRes.exitCode})`);
     }
-    const afterRes = runCommand([slicBin, "using"], env);
+    const afterRes = await runCommand([slicBin, "using"], env);
     if (afterRes.exitCode !== 0) {
       throw new Error(`slic using failed after selecting '${target}' (exit ${afterRes.exitCode})`);
     }
@@ -424,9 +438,19 @@ function selectTargetAndResolvePath(
     return fullPathMatch[1].trim();
   }
 
-  const fallback = path.join(path.dirname(slicBin), "_plugins", target);
-  if (target !== "site" && fs.existsSync(fallback) && fs.statSync(fallback).isDirectory()) {
-    return fs.realpathSync(fallback);
+  if (target !== "site") {
+    const slicDir = path.dirname(slicBin);
+    const wpDir = (env.SLIC_WP_DIR ?? "").trim() || path.join(slicDir, "_wordpress");
+    const candidates = [
+      path.join(slicDir, "_plugins", target),
+      path.join(slicDir, "_themes", target),
+      path.join(wpDir, "wp-content", "themes", target),
+    ];
+    for (const candidate of candidates) {
+      if (fs.existsSync(candidate) && fs.statSync(candidate).isDirectory()) {
+        return fs.realpathSync(candidate);
+      }
+    }
   }
   return null;
 }
@@ -464,10 +488,10 @@ function buildArtifactName(
   return raw.replace(/[^a-zA-Z0-9._-]/g, "-");
 }
 
-export function runBatch(
+export async function runBatch(
   env: Record<string, string | undefined> = process.env,
   writeLog: (s: string) => void = (s) => process.stdout.write(s),
-): RunBatchResult {
+): Promise<RunBatchResult> {
   const slicBin = (env.SLIC_BIN ?? "").trim();
   if (!slicBin) {
     throw new Error("SLIC_BIN is not set. Run the setup-slic action earlier in this job.");
@@ -492,7 +516,7 @@ export function runBatch(
   fs.mkdirSync(junitDir, { recursive: true });
   fs.mkdirSync(failureDir, { recursive: true });
 
-  const projectPath = selectTargetAndResolvePath(slicBin, target, env, writeLog);
+  const projectPath = await selectTargetAndResolvePath(slicBin, target, env, writeLog);
   const customOutputPath = (env.INPUT_OUTPUT_PATH ?? "").trim();
   const outputTarget = resolveSafeOutputDir(customOutputPath, projectPath, workspace, runnerTemp);
   const outputDir = outputTarget.dir;
@@ -533,7 +557,7 @@ export function runBatch(
   try {
     if (isolate) {
       assertNoSymlinkBetween(wpDir, wpContentDir, "wp-content");
-      const expRes = runCommand([slicBin, "wp", "db", "export", snapshotContainerPath], env, writeLog);
+      const expRes = await runCommand([slicBin, "wp", "db", "export", snapshotContainerPath], env, writeLog);
       if (expRes.exitCode !== 0) {
         removeWpFile(snapshotHostPath);
         throw new Error(`Failed to export baseline WordPress DB snapshot (exit ${expRes.exitCode}).`);
@@ -597,11 +621,11 @@ export function runBatch(
             } finally {
               fs.closeSync(fd);
             }
-            const resetRes = runCommand([slicBin, "wp", "db", "reset", "--yes"], env, writeLog);
+            const resetRes = await runCommand([slicBin, "wp", "db", "reset", "--yes"], env, writeLog);
             if (resetRes.exitCode !== 0) {
               throw new Error(`Failed to reset WordPress DB before suite '${suite}' (exit ${resetRes.exitCode}).`);
             }
-            const importRes = runCommand([slicBin, "wp", "db", "import", restoreContainerPath], env, writeLog);
+            const importRes = await runCommand([slicBin, "wp", "db", "import", restoreContainerPath], env, writeLog);
             if (importRes.exitCode !== 0) {
               throw new Error(`Failed to import baseline DB snapshot before suite '${suite}' (exit ${importRes.exitCode}).`);
             }
@@ -634,7 +658,7 @@ export function runBatch(
           runArgs.push("--debug");
         }
 
-        const res = runCommand(runArgs, env, writeLog);
+        const res = await runCommand(runArgs, env, writeLog);
         const durationMs = Date.now() - started;
 
         assertNoSymlinkBetween(outputTarget.root, outputDir, "output-path");
@@ -745,7 +769,7 @@ export function runBatch(
 
 if (import.meta.main) {
   try {
-    const result = runBatch(process.env);
+    const result = await runBatch(process.env);
     process.exit(result.exitCode);
   } catch (error) {
     const message = error instanceof Error ? error.message : String(error);
