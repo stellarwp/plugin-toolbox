@@ -17,35 +17,62 @@ export interface XmlNode {
   text: string;
 }
 
-const ENTITY_MAP: Record<string, string> = {
-  amp: "&",
-  lt: "<",
-  gt: ">",
-  quot: '"',
-  apos: "'",
-};
+const ENTITY_MAP = new Map<string, string>([
+  ["amp", "&"],
+  ["lt", "<"],
+  ["gt", ">"],
+  ["quot", '"'],
+  ["apos", "'"],
+]);
+
+function isValidXmlChar(code: number): boolean {
+  return (
+    code === 0x9 ||
+    code === 0xa ||
+    code === 0xd ||
+    (code >= 0x20 && code <= 0xd7ff) ||
+    (code >= 0xe000 && code <= 0xfffd) ||
+    (code >= 0x10000 && code <= 0x10ffff)
+  );
+}
 
 function decodeEntities(raw: string): string {
-  return raw.replace(/&(#x[0-9a-fA-F]+|#[0-9]+|[a-zA-Z]+);/g, (full, entity: string) => {
-    if (entity.startsWith("#x") || entity.startsWith("#X")) {
+  let out = "";
+  let pos = 0;
+  while (pos < raw.length) {
+    const amp = raw.indexOf("&", pos);
+    if (amp === -1) {
+      out += raw.slice(pos);
+      break;
+    }
+    out += raw.slice(pos, amp);
+    const semi = raw.indexOf(";", amp + 1);
+    if (semi === -1) {
+      throw new XmlParseError("unescaped '&' in XML");
+    }
+    const entity = raw.slice(amp + 1, semi);
+    if (/^#x[0-9a-fA-F]+$/.test(entity)) {
       const code = Number.parseInt(entity.slice(2), 16);
-      if (Number.isNaN(code) || code > 0x10ffff) {
-        throw new XmlParseError(`invalid character reference: ${full}`);
+      if (!isValidXmlChar(code)) {
+        throw new XmlParseError(`invalid character reference: &${entity};`);
       }
-      return String.fromCodePoint(code);
-    }
-    if (entity.startsWith("#")) {
+      out += String.fromCodePoint(code);
+    } else if (/^#[0-9]+$/.test(entity)) {
       const code = Number.parseInt(entity.slice(1), 10);
-      if (Number.isNaN(code) || code > 0x10ffff) {
-        throw new XmlParseError(`invalid character reference: ${full}`);
+      if (!isValidXmlChar(code)) {
+        throw new XmlParseError(`invalid character reference: &${entity};`);
       }
-      return String.fromCodePoint(code);
+      out += String.fromCodePoint(code);
+    } else {
+      const mapped = ENTITY_MAP.get(entity);
+      if (mapped === undefined) {
+        throw new XmlParseError(`unknown or malformed entity: &${entity};`);
+      }
+      out += mapped;
     }
-    if (entity in ENTITY_MAP) {
-      return ENTITY_MAP[entity];
-    }
-    throw new XmlParseError(`unknown entity: ${full}`);
-  });
+    pos = semi + 1;
+  }
+  return out;
 }
 
 function isNameStart(ch: string): boolean {
@@ -133,6 +160,9 @@ export function parseXml(input: string): XmlNode {
       if (valEnd === -1) throw new XmlParseError("unterminated attribute value");
       const rawVal = src.slice(valStart, valEnd);
       if (rawVal.includes("<")) throw new XmlParseError("unescaped '<' in attribute");
+      if (Object.hasOwn(attrs, attrName)) {
+        throw new XmlParseError(`duplicate attribute: ${attrName}`);
+      }
       attrs[attrName] = decodeEntities(rawVal);
       pos = valEnd + 1;
     }

@@ -81,12 +81,14 @@ describe("wporg-svn archive", () => {
     pattern: RegExp,
     overrides?: Partial<ArchiveLimits>,
   ): void {
-    expect(() => extractEntries(entries, overrides)).toThrow(ArchiveError);
+    let caught: unknown;
     try {
       extractEntries(entries, overrides);
     } catch (error) {
-      expect((error as Error).message).toMatch(pattern);
+      caught = error;
     }
+    expect(caught).toBeInstanceOf(ArchiveError);
+    expect((caught as Error).message).toMatch(pattern);
     expect(fs.readdirSync(dest)).toEqual([]);
     expect(fs.readdirSync(tmp).sort()).toEqual(["out", "plugin.zip"]);
   }
@@ -202,11 +204,49 @@ describe("wporg-svn archive", () => {
       ["README.TXT", "readme.txt"],
       ["Dir/a.txt", "dir/b.txt"],
       ["caf\u00e9.txt", "cafe\u0301.txt"],
+      ["STRA\u1e9eE.txt", "Stra\u00dfe.txt"],
       ["a", "a/b.txt"],
     ];
     for (const [first, second] of pairs) {
       assertRejected({ ...PLUGIN, [first]: "1", [second]: "2" }, /duplicate|conflict/);
     }
+  });
+
+  test("preserves leading UTF-8 BOM in filenames instead of silently stripping it", () => {
+    const bomName = "\ufeffreadme.txt";
+    const root = extractEntries({ ...PLUGIN, [bomName]: "bom-file" });
+    expect(read(root, bomName)).toEqual(Buffer.from("bom-file"));
+    expect(read(root, "readme.txt")).toEqual(Buffer.from(PLUGIN["readme.txt"]));
+  });
+
+  test("rejects central directory with lowered entry count leaving trailing CD bytes", () => {
+    writeZip(zipPath, { ...PLUGIN, "extra.txt": "hidden" });
+    const blob = Buffer.from(fs.readFileSync(zipPath));
+    const eocd = blob.lastIndexOf(Buffer.from("PK\x05\x06", "latin1"));
+    expect(eocd).toBeGreaterThan(-1);
+    blob.writeUInt16LE(2, eocd + 8);
+    blob.writeUInt16LE(2, eocd + 10);
+    fs.writeFileSync(zipPath, blob);
+    expect(() => extract(zipPath, dest)).toThrow(/malformed/);
+    expect(fs.readdirSync(dest)).toEqual([]);
+  });
+
+  test("rejects mismatched local and central directory filenames", () => {
+    writeZip(zipPath, { ...PLUGIN, "main.php": "<?php echo 1;" });
+    const blob = Buffer.from(fs.readFileSync(zipPath));
+    const localIdx = blob.indexOf(Buffer.from("main.php", "utf8"));
+    expect(localIdx).toBeGreaterThan(-1);
+    Buffer.from("test.php", "utf8").copy(blob, localIdx);
+    fs.writeFileSync(zipPath, blob);
+    expect(() => extract(zipPath, dest)).toThrow(/malformed/);
+    expect(fs.readdirSync(dest)).toEqual([]);
+  });
+
+  test("rejects truncated extra field records", () => {
+    const truncatedExtra = Buffer.from([0x75, 0x70, 0x20, 0x00, 0x01, 0x00]);
+    writeZip(zipPath, { ...PLUGIN, "x.txt": { data: "x", extra: truncatedExtra } });
+    expect(() => extract(zipPath, dest)).toThrow(/malformed/);
+    expect(fs.readdirSync(dest)).toEqual([]);
   });
 
   test("rejects exact duplicate entries", () => {

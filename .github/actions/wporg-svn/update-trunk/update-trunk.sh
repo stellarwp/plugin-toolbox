@@ -26,14 +26,14 @@ check_expected_revision "$R"
 svn_kind "$BASE/trunk" readme.txt "$R"
 [ "$REPLY" = file ] || fail "trunk/readme.txt is not a file at r$R"
 svn_cat "$BASE/trunk/readme.txt" "$R" "$WORK/trunk-readme.txt"
-[ "$(bun "$LIB_DIR/release.ts" stable-tag "$WORK/trunk-readme.txt")" = "$VERSION" ] ||
+[ "$(run_bun "$LIB_DIR/release.ts" stable-tag "$WORK/trunk-readme.txt")" = "$VERSION" ] ||
 	fail "the trunk/readme.txt Stable Tag is not $VERSION at r$R; run set-stable for $VERSION first"
 
 # trunk and the tag hold the same tree, files and properties, at REV?
 same_tree() {
 	local status=0
 	svn_read diff --summarize --xml --old="$BASE/tags/$VERSION@$R" --new="$BASE/trunk@$1"
-	bun "$LIB_DIR/svnxml.ts" diff-empty <"$WORK/out" 2>/dev/null || status=$?
+	run_bun "$LIB_DIR/svnxml.ts" diff-empty <"$WORK/out" 2>/dev/null || status=$?
 	[ "$status" -le 1 ] || fail "could not read svn's diff output"
 	return "$status"
 }

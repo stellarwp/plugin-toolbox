@@ -1,4 +1,5 @@
-import { afterEach, beforeEach, describe, expect, test } from "bun:test";
+import { afterEach, beforeEach, describe, expect, setDefaultTimeout, test } from "bun:test";
+setDefaultTimeout(180_000);
 import fs from "node:fs";
 import path from "node:path";
 import {

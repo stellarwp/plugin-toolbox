@@ -28,7 +28,7 @@ check_props "$BASE/tags/$VERSION/readme.txt" "$R" "tags/$VERSION/readme.txt"
 check_props "$BASE/trunk/readme.txt" "$R" "trunk/readme.txt"
 svn_cat "$BASE/tags/$VERSION/readme.txt" "$R" "$WORK/release-readme.txt"
 svn_cat "$BASE/trunk/readme.txt" "$R" "$WORK/trunk-readme.txt"
-STABLE=$(bun "$LIB_DIR/release.ts" stable-tag "$WORK/release-readme.txt")
+STABLE=$(run_bun "$LIB_DIR/release.ts" stable-tag "$WORK/release-readme.txt")
 [ "$STABLE" = "$VERSION" ] || fail "the Stable Tag in tags/$VERSION/readme.txt is not $VERSION"
 
 if cmp -s "$WORK/release-readme.txt" "$WORK/trunk-readme.txt"; then

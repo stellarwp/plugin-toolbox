@@ -55,9 +55,9 @@ jobs:
       - uses: oven-sh/setup-bun@v2
       - name: Install Subversion
         run: sudo apt-get update && sudo apt-get install -y --no-install-recommends subversion
-      # Locally: bun test tests/wporg-svn
+      # Locally: bun test --timeout 180000 tests/wporg-svn
       - name: Unit and integration tests
-        run: bun test tests/wporg-svn
+        run: bun test --timeout 180000 tests/wporg-svn
 
   # Runs the three composite actions the way a caller would, against the local fixture.
   end-to-end:

@@ -70,7 +70,8 @@ describe("wporg-svn action metadata", () => {
         expect(match[1]).not.toContain("${{");
       }
       expect(steps).toContain(`run: bash "$GITHUB_ACTION_PATH/${action}.sh"`);
-      expect(steps).toContain("uses: oven-sh/setup-bun@v2");
+      expect(steps).toMatch(/uses: oven-sh\/setup-bun@[0-9a-f]{40}/);
+      expect(steps).toMatch(/bun-version: '[0-9]+\.[0-9]+\.[0-9]+'/);
 
       const main = steps.slice(steps.indexOf("id: release"));
       for (const [name, variable] of Object.entries(inputs)) {

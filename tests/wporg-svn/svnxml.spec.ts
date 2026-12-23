@@ -60,8 +60,18 @@ describe("wporg-svn svnxml", () => {
   });
 
   test("unreadable XML exits 3", () => {
-    for (const bad of ["<not xml", "", "<a></b>", "<a attr='1></a>"]) {
-      const res = execXml(["diff-empty"], bad);
+    for (const bad of [
+      "<not xml",
+      "",
+      "<a></b>",
+      "<a attr='1></a>",
+      "<properties><target path='a'><property name='svn:keywords' name='safe'>Id</property></target></properties>",
+      "<lists><list><entry kind='file'><name>a & b</name></entry></list></lists>",
+      "<lists><list><entry kind='file'><name>&amp</name></entry></list></lists>",
+      "<lists><list><entry kind='file'><name>&toString;</name></entry></list></lists>",
+      "<lists><list><entry kind='file'><name>&#0;</name></entry></list></lists>",
+    ]) {
+      const res = execXml(["check-props"], bad);
       expect(res.code).toBe(3);
       expect(res.err).toContain("unreadable svn XML");
       expect(() => parseXml(bad)).toThrow(XmlParseError);

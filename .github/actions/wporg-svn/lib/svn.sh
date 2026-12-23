@@ -89,7 +89,8 @@ require_tools() {
 		command -v "$tool" >/dev/null 2>&1 ||
 			fail "missing required tool: $tool (on Ubuntu: sudo apt-get install -y subversion)"
 	done
-	bun --version >/dev/null 2>&1 || fail "Bun is required"
+	bun --no-env-file -e 'const z = require("node:zlib"); process.exit(typeof z.crc32 === "function" ? 0 : 1)' >/dev/null 2>&1 ||
+		fail "Bun with node:zlib crc32 support (1.2 or newer) is required"
 	case $(svn --version --quiet) in
 		1.[0-9].*) fail "Subversion 1.10 or newer is required for --password-from-stdin" ;;
 	esac
@@ -102,8 +103,17 @@ validate_slug() {
 	SLUG=$WPORG_SLUG
 }
 
+# Run a wporg-svn TypeScript helper without loading workspace .env or bunfig.toml.
+run_bun() {
+	if [ -n "$WORK" ] && [ -d "$WORK/svn-config" ]; then
+		(cd "$WORK/svn-config" && exec bun --no-env-file "$@")
+	else
+		(cd "$LIB_DIR" && exec bun --no-env-file "$@")
+	fi
+}
+
 validate_version() {
-	bun "$LIB_DIR/release.ts" version "${WPORG_VERSION:-}" ||
+	run_bun "$LIB_DIR/release.ts" version "${WPORG_VERSION:-}" ||
 		fail "version must be numeric dot-separated digits, like 1.2.3"
 	VERSION=$WPORG_VERSION
 }
@@ -189,13 +199,13 @@ snapshot() {
 # REPLY = dir, file or absent: NAME inside DIR_URL at REV.
 svn_kind() {
 	svn_read list --xml -r "$3" -- "$1@$3"
-	REPLY=$(bun "$LIB_DIR/svnxml.ts" kind "$2" <"$WORK/out")
+	REPLY=$(run_bun "$LIB_DIR/svnxml.ts" kind "$2" <"$WORK/out")
 }
 
 # REPLY = every entry name inside DIR_URL at REV, one per line.
 svn_names() {
 	svn_read list --xml -r "$2" -- "$1@$2"
-	REPLY=$(bun "$LIB_DIR/svnxml.ts" names <"$WORK/out")
+	REPLY=$(run_bun "$LIB_DIR/svnxml.ts" names <"$WORK/out")
 }
 
 # REPLY = the last revision that changed URL, as of REV.
@@ -213,7 +223,7 @@ svn_cat() {
 # Stop when anything at URL (recursively) sets a content-transforming property.
 check_props() {
 	svn_read proplist -R --xml -r "$2" -- "$1@$2"
-	bun "$LIB_DIR/svnxml.ts" check-props <"$WORK/out" ||
+	run_bun "$LIB_DIR/svnxml.ts" check-props <"$WORK/out" ||
 		fail "$3 has SVN properties that change file contents; an exact release cannot keep them"
 }
 

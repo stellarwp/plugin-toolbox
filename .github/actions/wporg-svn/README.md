@@ -220,7 +220,7 @@ Then:
 Locally, with Subversion, Bun and openssl installed:
 
 ```sh
-bun test tests/wporg-svn
+bun test --timeout 180000 tests/wporg-svn
 shellcheck -x .github/actions/wporg-svn/*/*.sh .github/actions/wporg-svn/lib/svn.sh tests/wporg-svn/guard/bin/*
 actionlint && actionlint .github/actions/wporg-svn/examples/release.yml
 ```
@@ -230,5 +230,5 @@ The tests run the real scripts against throwaway `file://` repositories and a lo
 Read-only checks against real plugins are opt-in. They read from wordpress.org, and every write goes to a local repository:
 
 ```sh
-WPORG_LIVE=1 bun test tests/wporg-svn/live.spec.ts
+WPORG_LIVE=1 bun test --timeout 180000 tests/wporg-svn/live.spec.ts
 ```

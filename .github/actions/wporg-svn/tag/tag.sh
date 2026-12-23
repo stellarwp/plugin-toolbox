@@ -25,7 +25,7 @@ esac
 prepare
 
 release_meta() {
-	bun "$LIB_DIR/release.ts" "$@"
+	run_bun "$LIB_DIR/release.ts" "$@"
 }
 
 # REPLY = the numeric Stable Tag in trunk/readme.txt at REV.
@@ -84,7 +84,7 @@ download
 
 STAGE="inspecting the artifact"
 mkdir "$WORK/artifact"
-ROOT=$(bun "$LIB_DIR/archive.ts" extract "$WORK/artifact.zip" "$WORK/artifact")
+ROOT=$(run_bun "$LIB_DIR/archive.ts" extract "$WORK/artifact.zip" "$WORK/artifact")
 VERSION=$(release_meta plugin-version "$ROOT")
 [ "$(release_meta compare "$VERSION" "$S")" = gt ] || fail "the plugin version $VERSION is not newer than the stable $S"
 [ "$(release_meta stable-tag "$ROOT/readme.txt")" = "$VERSION" ] ||
@@ -98,7 +98,7 @@ SOURCE_CHANGED=$REPLY
 # Stop with MESSAGE when anything in the new tag sets a content-transforming property.
 check_tag_props() {
 	svn_read proplist -R --xml -- "$TAG"
-	bun "$LIB_DIR/svnxml.ts" check-props <"$WORK/out" || fail "$1"
+	run_bun "$LIB_DIR/svnxml.ts" check-props <"$WORK/out" || fail "$1"
 }
 
 STAGE="copying tags/$S into a working copy"
@@ -109,14 +109,14 @@ svn_read copy --quiet --ignore-externals -r "$R" -- "$BASE/tags/$S@$R" "$TAG"
 check_tag_props "tags/$S has SVN properties that change file contents; an exact release cannot keep them"
 
 STAGE="synchronising tags/$VERSION with the artifact"
-bun "$LIB_DIR/tree.ts" sync "$ROOT" "$TAG"
-CHANGES=$(bun "$LIB_DIR/tree.ts" reconcile "$TAG" "$WORK/svn-config")
+run_bun "$LIB_DIR/tree.ts" sync "$ROOT" "$TAG"
+CHANGES=$(run_bun "$LIB_DIR/tree.ts" reconcile "$TAG" "$WORK/svn-config")
 check_tag_props "the working copy of tags/$VERSION has SVN properties that change file contents"
 
 STAGE="validating tags/$VERSION before the commit"
 [ "$(release_meta plugin-version "$TAG")" = "$VERSION" ] || fail "the working copy's plugin Version is not $VERSION"
 [ "$(release_meta stable-tag "$TAG/readme.txt")" = "$VERSION" ] || fail "the working copy's Stable Tag is not $VERSION"
-bun "$LIB_DIR/tree.ts" compare "$ROOT" "$TAG" || fail "the working copy does not match the artifact"
+run_bun "$LIB_DIR/tree.ts" compare "$ROOT" "$TAG" || fail "the working copy does not match the artifact"
 [ "$CHANGES" -gt 0 ] || fail "the artifact is identical to tags/$S; there is nothing to release"
 
 STAGE="rechecking before the commit"
@@ -152,7 +152,7 @@ RECOVERY="tags/$VERSION was created at r$N but not verified against the artifact
 
 STAGE="verifying tags/$VERSION at r$N"
 svn_read export --quiet --ignore-externals -r "$N" -- "$BASE/tags/$VERSION@$N" "$WORK/verify"
-bun "$LIB_DIR/tree.ts" compare "$ROOT" "$WORK/verify" || fail "tags/$VERSION at r$N does not match the artifact"
+run_bun "$LIB_DIR/tree.ts" compare "$ROOT" "$WORK/verify" || fail "tags/$VERSION at r$N does not match the artifact"
 
 RECOVERY=
 output version "$VERSION"
