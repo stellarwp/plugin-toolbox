@@ -80,6 +80,7 @@ describe("wporg-svn svnxml", () => {
       "<diff><?xml version='1.0'?><paths/></diff>",
       "<?XML version='1.0'?><diff><paths/></diff>",
       "<?xml version='2.0'?><diff><paths/></diff>",
+      "<?xml version='1.0' encoding='UTF-16'?><diff><paths/></diff>",
     ]) {
       const res = execXml(["diff-empty"], bad);
       expect(res.code).toBe(3);

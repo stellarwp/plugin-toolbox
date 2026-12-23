@@ -241,13 +241,17 @@ export function parseXml(input: string): XmlNode {
 
   if (src.startsWith("<?xml") && (len === 5 || !isNameChar(src[5]))) {
     const xmlDecl =
-      /^<\?xml[ \t\r\n]+version[ \t\r\n]*=[ \t\r\n]*(?:"1\.[0-9]+"|'1\.[0-9]+')(?:[ \t\r\n]+encoding[ \t\r\n]*=[ \t\r\n]*(?:"[A-Za-z][A-Za-z0-9._-]*"|'[A-Za-z][A-Za-z0-9._-]*'))?(?:[ \t\r\n]+standalone[ \t\r\n]*=[ \t\r\n]*(?:"(?:yes|no)"|'(?:yes|no)'))?[ \t\r\n]*\?>/.exec(
+      /^<\?xml[ \t\r\n]+version[ \t\r\n]*=[ \t\r\n]*(?:"1\.[0-9]+"|'1\.[0-9]+')(?:[ \t\r\n]+encoding[ \t\r\n]*=[ \t\r\n]*(?:"(?:UTF-?8|US-ASCII)"|'(?:UTF-?8|US-ASCII)'))?(?:[ \t\r\n]+standalone[ \t\r\n]*=[ \t\r\n]*(?:"(?:yes|no)"|'(?:yes|no)'))?[ \t\r\n]*\?>/i.exec(
         src,
       );
-    if (!xmlDecl) {
+    if (!xmlDecl || !src.startsWith("<?xml")) {
       throw new XmlParseError("malformed XML declaration");
     }
-    pos = xmlDecl[0].length;
+    const declText = xmlDecl[0];
+    if (!declText.startsWith("<?xml") || !/version\s*=/.test(declText) || /[A-Z]/.test(declText.slice(2, 5))) {
+      throw new XmlParseError("malformed XML declaration");
+    }
+    pos = declText.length;
   }
 
   skipMisc();

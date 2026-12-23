@@ -568,6 +568,7 @@ describe("Phase 1 reusable workflows and templates", () => {
         liveHeadSha: string;
         comments: Array<{ id: number; user: { login: string }; body: string }>;
         viewerLogin?: string;
+        graphqlViewerLogin?: string;
       },
     ) {
       const created: Array<{ body: string }> = [];
@@ -581,6 +582,10 @@ describe("Phase 1 reusable workflows and templates", () => {
         await new AsyncFunction("github", "context", "core", script)(
           {
             paginate: async () => opts.comments,
+            graphql: async () => {
+              if (!opts.graphqlViewerLogin) throw new Error("graphql forbidden");
+              return { viewer: { login: opts.graphqlViewerLogin } };
+            },
             rest: {
               users: {
                 getAuthenticated: async () => {
@@ -615,10 +620,57 @@ describe("Phase 1 reusable workflows and templates", () => {
     const postEnv = {
       BUILT_SHA: "aaa1111",
       COMMENT_MARKER: "<!-- zip-link -->",
+      COMMENT_AUTHOR: "",
+      USING_CUSTOM_TOKEN: "true",
       DOWNLOAD_URL_BASE: "https://cdn.example.com/",
       ZIP_NAME: "demo.1.0.0-dev",
       PRODUCTION: "no",
     };
+
+    // Custom GitHub App installation token (403 on GET /user, GraphQL returns packager[bot]) updates its own comment
+    const appTokenRes = await runCommentScript(invalidateScript, {
+      env: {
+        COMMENT_MARKER: "<!-- zip-link -->",
+        COMMENT_AUTHOR: "",
+        USING_CUSTOM_TOKEN: "true",
+        HEAD_REF: "feat/x",
+        REPO_NAME: "demo",
+      },
+      liveHeadSha: "bbb2222",
+      graphqlViewerLogin: "packager[bot]",
+      comments: [
+        { id: 50, user: { login: "packager[bot]" }, body: "<!-- zip-link -->\n<!-- zip-sha:aaa1111 -->\nlink" },
+      ],
+    });
+    expect(appTokenRes.updated.length).toBe(1);
+    expect(appTokenRes.updated[0].comment_id).toBe(50);
+
+    // Custom token whose author cannot be resolved fails clearly instead of assuming github-actions[bot]
+    await expect(
+      runCommentScript(postScript, {
+        env: postEnv,
+        liveHeadSha: "aaa1111",
+        comments: [],
+      }),
+    ).rejects.toThrow(/Could not resolve comment author/);
+
+    // Multiline comment-marker is rejected in both scripts
+    await expect(
+      runCommentScript(postScript, {
+        env: { ...postEnv, COMMENT_MARKER: "<!-- a -->\n<!-- b -->" },
+        liveHeadSha: "aaa1111",
+        viewerLogin: "stellar-bot",
+        comments: [],
+      }),
+    ).rejects.toThrow(/single non-empty line/);
+    await expect(
+      runCommentScript(invalidateScript, {
+        env: { COMMENT_MARKER: "<!-- a -->\n<!-- b -->", COMMENT_AUTHOR: "", USING_CUSTOM_TOKEN: "false", HEAD_REF: "x", REPO_NAME: "demo" },
+        liveHeadSha: "aaa1111",
+        viewerLogin: "stellar-bot",
+        comments: [],
+      }),
+    ).rejects.toThrow(/single non-empty line/);
 
     // Outsider spoofed comment with the same marker MUST be ignored; bot creates its own comment
     const spoofRes = await runCommentScript(postScript, {

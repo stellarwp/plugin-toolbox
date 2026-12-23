@@ -171,7 +171,9 @@ case "$cmd" in
         ln -s /etc/hosts "${outputDir}/sneaky-link"
       fi
       if [ -n "\${LOCK_FAILURE_DIR:-}" ]; then
-        chmod 555 "${runnerTemp}"/slic-batch/*/failures
+        for d in "${runnerTemp}"/slic-batch/*/failures; do
+          printf 'blocker' > "$d/$suite"
+        done
       fi
       exit 2
     fi
@@ -236,7 +238,9 @@ esac
     const calls = fs.readFileSync(callsLog, "utf8").trim().split("\n");
     expect(calls.filter((c) => c.startsWith("wp db export /var/www/html/wp-content/ci-slic-batch-snapshot-")).length).toBe(1);
     expect(calls.filter((c) => c === "wp db reset --yes").length).toBe(2);
-    expect(calls.filter((c) => c.startsWith("wp db import /var/www/html/wp-content/ci-slic-batch-snapshot-")).length).toBe(2);
+    const imports = calls.filter((c) => c.startsWith("wp db import /var/www/html/wp-content/ci-slic-batch-restore-"));
+    expect(imports.length).toBe(2);
+    expect(imports[0]).not.toBe(imports[1]);
     expect(calls).toContain("run integration --ext DotReporter --xml --debug");
     expect(calls).toContain("run wpunit --ext DotReporter --xml --debug");
     expect(calls).toContain("run snapshot --ext DotReporter --xml --debug");
@@ -359,6 +363,9 @@ esac
     expect(() => resolveSafeOutputDir(srcDir, projectDir, tmp, tmp)).toThrow(/non-output directory/);
     expect(() => runQuiet({ RUNNER_TEMP: tmp, INPUT_OUTPUT_PATH: srcDir })).toThrow(/non-output directory/);
     expect(fs.existsSync(appFile)).toBe(true);
+    // Outermost trusted ancestor (tmp) is returned as validation root so project symlink swaps are caught
+    const validTarget = resolveSafeOutputDir(outputDir, projectDir, tmp, tmp);
+    expect(validTarget.root).toBe(fs.realpathSync(tmp));
   });
 
   test("preserves baseline DB snapshot outside wp-content even if a suite deletes wp-content/*.sql", () => {
@@ -369,28 +376,18 @@ esac
   });
 
   test("fail-fast still skips remaining suites when failure artifact directory cannot be written", () => {
-    try {
-      const { result: res, logs } = runQuiet({
-        FAIL_SUITE: "integration",
-        INPUT_FAIL_FAST: "true",
-        LOCK_FAILURE_DIR: "1",
-      });
-      expect(res.exitCode).toBe(2);
-      expect(logs).toContain("Failed to persist failure log for 'integration'");
-      expect(res.results.map((r) => [r.suite, r.status])).toEqual([
-        ["integration", "FAIL"],
-        ["wpunit", "SKIPPED"],
-        ["snapshot", "SKIPPED"],
-      ]);
-    } finally {
-      const batchParent = path.join(runnerTemp, "slic-batch");
-      if (fs.existsSync(batchParent)) {
-        for (const id of fs.readdirSync(batchParent)) {
-          const fdir = path.join(batchParent, id, "failures");
-          if (fs.existsSync(fdir)) fs.chmodSync(fdir, 0o755);
-        }
-      }
-    }
+    const { result: res, logs } = runQuiet({
+      FAIL_SUITE: "integration",
+      INPUT_FAIL_FAST: "true",
+      LOCK_FAILURE_DIR: "1",
+    });
+    expect(res.exitCode).toBe(2);
+    expect(logs).toContain("Failed to persist failure log for 'integration'");
+    expect(res.results.map((r) => [r.suite, r.status])).toEqual([
+      ["integration", "FAIL"],
+      ["wpunit", "SKIPPED"],
+      ["snapshot", "SKIPPED"],
+    ]);
   });
 
   test("suite named failures does not collide with failureDir", () => {

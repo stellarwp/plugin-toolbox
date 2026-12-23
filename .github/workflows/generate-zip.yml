@@ -77,6 +77,11 @@ on:
         required: false
         type: string
         default: '<!-- zip-link -->'
+      comment-author:
+        description: 'Optional GitHub login expected to own the PR zip link comment; resolved automatically when empty.'
+        required: false
+        type: string
+        default: ''
       download-url-base:
         description: 'Base URL for public bucket download links (zip filename is appended).'
         required: false
@@ -127,23 +132,42 @@ jobs:
         uses: actions/github-script@v9
         env:
           COMMENT_MARKER: ${{ inputs.comment-marker }}
+          COMMENT_AUTHOR: ${{ inputs.comment-author }}
+          USING_CUSTOM_TOKEN: ${{ secrets.github-token != '' }}
           HEAD_REF: ${{ github.event.pull_request.head.ref }}
           REPO_NAME: ${{ github.event.repository.name }}
         with:
           github-token: ${{ secrets.github-token || github.token }}
           script: |
-            const marker = (process.env.COMMENT_MARKER || '').trim()
-            if (!marker) {
-              throw new Error('comment-marker must not be empty')
+            const rawMarker = process.env.COMMENT_MARKER || ''
+            const marker = rawMarker.trim()
+            if (!marker || /[\r\n]/.test(rawMarker)) {
+              throw new Error('comment-marker must be a single non-empty line')
             }
             const { owner, repo } = context.repo
             const issue_number = context.payload.pull_request.number
-            let ownerLogin = 'github-actions[bot]'
-            try {
-              const { data: me } = await github.rest.users.getAuthenticated()
-              if (me?.login) ownerLogin = me.login
-            } catch {
-              // Installation tokens (GITHUB_TOKEN) cannot call GET /user; default to github-actions[bot].
+            let ownerLogin = (process.env.COMMENT_AUTHOR || '').trim()
+            if (!ownerLogin) {
+              try {
+                const { data: me } = await github.rest.users.getAuthenticated()
+                if (me?.login) ownerLogin = me.login
+              } catch {
+                // Installation tokens cannot call GET /user; try GraphQL viewer next.
+              }
+            }
+            if (!ownerLogin && typeof github.graphql === 'function') {
+              try {
+                const res = await github.graphql('{ viewer { login } }')
+                if (res?.viewer?.login) ownerLogin = res.viewer.login
+              } catch {
+                // Fall through to default built-in token identity check.
+              }
+            }
+            if (!ownerLogin) {
+              if (process.env.USING_CUSTOM_TOKEN === 'true') {
+                throw new Error('Could not resolve comment author for custom github-token; set comment-author explicitly.')
+              }
+              ownerLogin = 'github-actions[bot]'
             }
 
             const { data: pr } = await github.rest.pulls.get({ owner, repo, pull_number: issue_number })
@@ -333,14 +357,17 @@ jobs:
         env:
           BUILT_SHA: ${{ env.TARGET_REF }}
           COMMENT_MARKER: ${{ inputs.comment-marker }}
+          COMMENT_AUTHOR: ${{ inputs.comment-author }}
+          USING_CUSTOM_TOKEN: ${{ secrets.github-token != '' }}
           DOWNLOAD_URL_BASE: ${{ inputs.download-url-base }}
           ZIP_NAME: ${{ steps.name.outputs.zip-name }}
         with:
           github-token: ${{ secrets.github-token || github.token }}
           script: |
-            const marker = (process.env.COMMENT_MARKER || '').trim()
-            if (!marker) {
-              throw new Error('comment-marker must not be empty')
+            const rawMarker = process.env.COMMENT_MARKER || ''
+            const marker = rawMarker.trim()
+            if (!marker || /[\r\n]/.test(rawMarker)) {
+              throw new Error('comment-marker must be a single non-empty line')
             }
             const { owner, repo } = context.repo
             const issue_number = context.payload.pull_request.number
@@ -351,12 +378,28 @@ jobs:
               return
             }
 
-            let ownerLogin = 'github-actions[bot]'
-            try {
-              const { data: me } = await github.rest.users.getAuthenticated()
-              if (me?.login) ownerLogin = me.login
-            } catch {
-              // Installation tokens (GITHUB_TOKEN) cannot call GET /user; default to github-actions[bot].
+            let ownerLogin = (process.env.COMMENT_AUTHOR || '').trim()
+            if (!ownerLogin) {
+              try {
+                const { data: me } = await github.rest.users.getAuthenticated()
+                if (me?.login) ownerLogin = me.login
+              } catch {
+                // Installation tokens cannot call GET /user; try GraphQL viewer next.
+              }
+            }
+            if (!ownerLogin && typeof github.graphql === 'function') {
+              try {
+                const res = await github.graphql('{ viewer { login } }')
+                if (res?.viewer?.login) ownerLogin = res.viewer.login
+              } catch {
+                // Fall through to default built-in token identity check.
+              }
+            }
+            if (!ownerLogin) {
+              if (process.env.USING_CUSTOM_TOKEN === 'true') {
+                throw new Error('Could not resolve comment author for custom github-token; set comment-author explicitly.')
+              }
+              ownerLogin = 'github-actions[bot]'
             }
 
             const comments = await github.paginate(github.rest.issues.listComments, {
