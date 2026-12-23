@@ -16,7 +16,7 @@ const FILES_API_LIMIT = 3000
 
 const DEFAULT_API_TIMEOUT_MS = 30_000
 
-const GITHUB_PHP_RE = /(?:^|\/)\.github\/.*\.php$/i
+const NEVER_EXCLUDED_GITHUB_PHP_RE = /(?:^|\/)\.github\/.*\.php$/i
 
 /**
  * Parses a `groups` input string (JSON object or simple YAML mapping) into `{ name: string[] }`.
@@ -145,7 +145,7 @@ function matchesCompiled(file, compiled) {
     return false
   }
 
-  if (GITHUB_PHP_RE.test(file)) {
+  if (NEVER_EXCLUDED_GITHUB_PHP_RE.test(file)) {
     return true
   }
 

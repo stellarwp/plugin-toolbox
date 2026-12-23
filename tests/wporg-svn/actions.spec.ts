@@ -1,6 +1,7 @@
 import { describe, expect, test } from "bun:test";
 import fs from "node:fs";
 import path from "node:path";
+import { MAX_ARCHIVE_BYTES } from "../../.github/actions/wporg-svn/lib/archive.ts";
 import { ACTIONS } from "./support.ts";
 
 const CREDENTIALS = { "wporg-username": "WPORG_USERNAME", "wporg-password": "WPORG_PASSWORD" };
@@ -124,5 +125,12 @@ describe("wporg-svn action metadata", () => {
     const readme = read(ACTIONS, "README.md");
     const example = read(ACTIONS, "examples", "release.yml");
     expect(readme).toContain(`\`\`\`yaml\n${example}\`\`\`\n`);
+  });
+
+  test("tag.sh MAX_ZIP_BYTES matches archive.ts MAX_ARCHIVE_BYTES", () => {
+    const tagScript = read(ACTIONS, "tag", "tag.sh");
+    const match = /^MAX_ZIP_BYTES=(\d+)$/m.exec(tagScript);
+    expect(match).not.toBeNull();
+    expect(Number(match![1])).toBe(MAX_ARCHIVE_BYTES);
   });
 });

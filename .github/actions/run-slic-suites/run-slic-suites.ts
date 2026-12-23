@@ -417,7 +417,10 @@ export function runBatch(
         if (snapStat.isFile() && !snapStat.isSymbolicLink()) {
           fs.unlinkSync(snapshotHostPath);
         }
-      } catch {
+      } catch (error) {
+        if ((error as NodeJS.ErrnoException)?.code !== "ENOENT") {
+          throw error;
+        }
       }
     }
   }
