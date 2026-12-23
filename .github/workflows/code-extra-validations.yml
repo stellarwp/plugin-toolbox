@@ -122,8 +122,16 @@ jobs:
           CHANGELOG_ENTRY_CMD: ${{ inputs.changelog-entry-command }}
         run: |
           set -euo pipefail
+          if ! command -v jq >/dev/null 2>&1; then
+            echo "::error::jq is required to evaluate changed-files groups."
+            exit 1
+          fi
+          if ! jq -e '. as $g | ($g | type) == "object" and all(["views","scripts","php-packages","php-tests","changelog-files"][]; ($g[.] | type) == "boolean")' <<< "$GROUPS_JSON" >/dev/null 2>&1; then
+            echo "::error::Invalid or incomplete changed-files groups JSON: ${GROUPS_JSON}"
+            exit 1
+          fi
           group_on() {
-            jq -er --arg k "$1" '.[$k] == true' <<< "$GROUPS_JSON" >/dev/null 2>&1
+            [ "$(jq -r --arg k "$1" '.[$k]' <<< "$GROUPS_JSON")" = "true" ]
           }
 
           is_main_target=false
@@ -225,6 +233,7 @@ jobs:
         env:
           EVENT_NAME: ${{ github.event_name }}
           BASE_REF: ${{ github.base_ref || github.event.repository.default_branch || 'main' }}
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
           CURRENT_REF: ${{ github.ref }}
           IS_MAIN_TARGET: ${{ steps.plan.outputs.is-main-target }}
           FETCH_DEPTH: ${{ steps.plan.outputs.fetch-depth }}
@@ -233,23 +242,31 @@ jobs:
           SERVER_URL: ${{ github.server_url }}
         run: |
           set -euo pipefail
-          auth_header="AUTHORIZATION: basic $(printf 'x-access-token:%s' "$GH_TOKEN" | base64 -w0)"
+          auth_b64=$(printf 'x-access-token:%s' "$GH_TOKEN" | base64 -w0)
+          auth_header="AUTHORIZATION: basic ${auth_b64}"
+          echo "::add-mask::${auth_b64}"
           echo "::add-mask::${auth_header}"
-          git remote set-branches origin "$BASE_REF"
-          fetch_args=(fetch origin)
-          if [ "$FETCH_DEPTH" != "0" ]; then
-            fetch_args+=(--depth=1)
-          fi
-          git -c "http.${SERVER_URL}/.extraheader=${auth_header}" "${fetch_args[@]}"
 
           if [ "$IS_MAIN_TARGET" = "true" ]; then
             echo "Validating changelog for main branch..."
-            if [ -n "$(ls -A changelog/ 2>/dev/null || true)" ]; then
+            if [ -d changelog ] && [ -n "$(find changelog -mindepth 1 -maxdepth 1 ! -name '.gitkeep')" ]; then
               echo "::error::changelog/ directory should be empty when merging to main."
               exit 1
             fi
             if [ "$EVENT_NAME" = "pull_request" ] && [ "$CURRENT_REF" != "refs/heads/main" ]; then
-              changelog_diff=$(git diff --name-only --diff-filter=ACMRTUXB "origin/$BASE_REF" -- changelog.txt)
+              diff_base="$BASE_SHA"
+              merge_p1=$(git cat-file -p HEAD | awk '/^parent /{p[++n]=$2} END{if (n>=2) print p[1]}')
+              if [ -n "$merge_p1" ]; then
+                diff_base="$merge_p1"
+              fi
+              if [ -n "$diff_base" ]; then
+                git -c "http.${SERVER_URL}/.extraheader=${auth_header}" fetch origin --depth=1 "$diff_base"
+              else
+                git remote set-branches origin "$BASE_REF"
+                git -c "http.${SERVER_URL}/.extraheader=${auth_header}" fetch origin --depth=1
+                diff_base="origin/$BASE_REF"
+              fi
+              changelog_diff=$(git diff --name-only --diff-filter=ACMRTUXB "$diff_base" HEAD -- changelog.txt)
               if [ -z "$changelog_diff" ]; then
                 echo "::error::changelog.txt should have changes when merging to main."
                 exit 1
@@ -257,6 +274,12 @@ jobs:
             fi
             echo "Changelog validation passed for main branch."
           else
+            git remote set-branches origin "$BASE_REF"
+            fetch_args=(fetch origin)
+            if [ "$FETCH_DEPTH" != "0" ]; then
+              fetch_args+=(--depth=1)
+            fi
+            git -c "http.${SERVER_URL}/.extraheader=${auth_header}" "${fetch_args[@]}"
             env -u GH_TOKEN bash -eo pipefail -c "$CMD \"\$1\"" -- "origin/$BASE_REF"
           fi
 
@@ -269,7 +292,9 @@ jobs:
           SERVER_URL: ${{ github.server_url }}
         run: |
           set -euo pipefail
-          auth_header="AUTHORIZATION: basic $(printf 'x-access-token:%s' "$GH_TOKEN" | base64 -w0)"
+          auth_b64=$(printf 'x-access-token:%s' "$GH_TOKEN" | base64 -w0)
+          auth_header="AUTHORIZATION: basic ${auth_b64}"
+          echo "::add-mask::${auth_b64}"
           echo "::add-mask::${auth_header}"
           git remote set-branches origin "$BASE_REF"
           git -c "http.${SERVER_URL}/.extraheader=${auth_header}" fetch origin

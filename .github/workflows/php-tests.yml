@@ -192,6 +192,25 @@ jobs:
           coverage: none
           tools: composer:v2
 
+      - name: Validate plugin dependencies against target checkout
+        if: steps.gate.outputs.run == 'true' && (inputs.plugins != '' || (matrix.bin.plugins != null && matrix.bin.plugins != ''))
+        env:
+          TARGET_DIR: ${{ inputs.target }}
+          PLUGINS_GLOBAL: ${{ inputs.plugins }}
+          PLUGINS_BIN: ${{ matrix.bin.plugins || '' }}
+        run: |
+          set -euo pipefail
+          target_norm="${TARGET_DIR#./}"
+          target_norm="${target_norm%/}"
+          target_root="${target_norm%%/*}"
+          for spec in $PLUGINS_GLOBAL $PLUGINS_BIN; do
+            name="${spec##*/}"
+            if [ "$name" = "$target_norm" ] || [ "$name" = "$target_root" ] || [ "$name" = "." ] || [ "$name" = ".." ]; then
+              echo "::error::Plugin dependency '${spec}' resolves to '${name}', which collides with checkout target '${TARGET_DIR}'."
+              exit 1
+            fi
+          done
+
       - name: Download plugin dependencies
         if: steps.gate.outputs.run == 'true' && (inputs.plugins != '' || (matrix.bin.plugins != null && matrix.bin.plugins != ''))
         uses: $/.github/actions/download-plugins
@@ -209,11 +228,18 @@ jobs:
           TARGET_DIR: ${{ inputs.target }}
           HASH_FILES: ${{ inputs.dependency-cache-hash-files }}
           CACHE_PATHS: ${{ inputs.dependency-cache-paths }}
+          INSTALL_ARGS: ${{ inputs.composer-install-args }}
+          POST_INSTALL_COMMAND: ${{ inputs.post-install-command }}
         run: |
           set -euo pipefail
           set -f
           # shellcheck disable=SC2086
-          hash=$(git -C "$TARGET_DIR" ls-files -z -- $HASH_FILES | sort -z | xargs -0 -r -I{} sha256sum "$TARGET_DIR/{}" | sha256sum | cut -d' ' -f1)
+          hash=$(
+            {
+              git -C "$TARGET_DIR" ls-files -z -- $HASH_FILES | sort -z | xargs -0 -r -I{} sha256sum "$TARGET_DIR/{}"
+              printf 'install-args=%s\npost-install=%s\n' "$INSTALL_ARGS" "$POST_INSTALL_COMMAND"
+            } | sha256sum | cut -d' ' -f1
+          )
           echo "hash=$hash" >> "$GITHUB_OUTPUT"
           {
             echo "paths<<EOF"

@@ -63,22 +63,19 @@ permissions:
 
 concurrency:
   group: >-
-    generate-zip-${{
+    ${{
+      (github.event_name == 'pull_request' && github.event.action == 'synchronize') && format('generate-zip-invalidate-{0}', github.event.pull_request.number) ||
       (
-        (github.event_name == 'pull_request' && github.event.action == 'synchronize') ||
-        (
-          github.event_name == 'pull_request_review' &&
-          github.event.action == 'submitted' &&
-          github.event.review.state == 'approved' &&
-          github.event.review.user.type != 'Bot' &&
-          contains(fromJSON('["OWNER","MEMBER","COLLABORATOR"]'), github.event.review.author_association) &&
-          github.event.pull_request.head.repo.full_name == github.repository
-        )
-      )
-      && github.event.pull_request.number
-      || github.run_id
+        github.event_name == 'pull_request_review' &&
+        github.event.action == 'submitted' &&
+        github.event.review.state == 'approved' &&
+        github.event.review.user.type != 'Bot' &&
+        contains(fromJSON('["OWNER","MEMBER","COLLABORATOR"]'), github.event.review.author_association) &&
+        github.event.pull_request.head.repo.full_name == github.repository
+      ) && format('generate-zip-build-{0}', github.event.pull_request.number) ||
+      format('generate-zip-{0}', github.run_id)
     }}
-  cancel-in-progress: false
+  queue: max
 
 jobs:
   generate-zip:
@@ -97,6 +94,7 @@ jobs:
       slack-thread: ${{ inputs.slack_thread || '' }}
     secrets:
       github-token: ${{ secrets.GH_BOT_TOKEN }}
+      node-auth-token: ${{ secrets.NODE_AUTH_TOKEN }}
       s3-bucket: ${{ secrets.PACKAGED_ZIP_BUCKET }}
       s3-access-key-id: ${{ secrets.S3_ACCESS_KEY_ID }}
       s3-secret-access-key: ${{ secrets.S3_SECRET_ACCESS_KEY }}

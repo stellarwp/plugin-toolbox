@@ -19,23 +19,24 @@ function readFile(...segments: string[]): string {
   return fs.readFileSync(path.join(...segments), "utf8");
 }
 
-function extractStepRun(yaml: string, stepName: string): string {
+function extractStepBlock(yaml: string, stepName: string, key: "run" | "script"): string {
   const lines = yaml.split("\n");
   const idx = lines.findIndex((l) => l.includes(`- name: ${stepName}`));
   if (idx === -1) throw new Error(`Step '${stepName}' not found`);
-  let runIdx = -1;
+  const keyRe = new RegExp(`^\\s+${key}: \\|`);
+  let blockIdx = -1;
   for (let i = idx + 1; i < lines.length; i++) {
     if (/^\s+- name:/.test(lines[i])) break;
-    if (/^\s+run: \|/.test(lines[i])) {
-      runIdx = i;
+    if (keyRe.test(lines[i])) {
+      blockIdx = i;
       break;
     }
   }
-  if (runIdx === -1) throw new Error(`run: | block not found for '${stepName}'`);
-  const indentMatch = /^(\s+)/.exec(lines[runIdx + 1]);
+  if (blockIdx === -1) throw new Error(`${key}: | block not found for '${stepName}'`);
+  const indentMatch = /^(\s+)/.exec(lines[blockIdx + 1]);
   const indent = indentMatch ? indentMatch[1].length : 10;
   const body: string[] = [];
-  for (let i = runIdx + 1; i < lines.length; i++) {
+  for (let i = blockIdx + 1; i < lines.length; i++) {
     const line = lines[i];
     if (line.trim() === "") {
       body.push("");
@@ -46,6 +47,38 @@ function extractStepRun(yaml: string, stepName: string): string {
     body.push(line.slice(indent));
   }
   return body.join("\n");
+}
+
+function extractStepIf(yaml: string, stepName: string): string | null {
+  const lines = yaml.split("\n");
+  const idx = lines.findIndex((l) => l.includes(`- name: ${stepName}`));
+  if (idx === -1) throw new Error(`Step '${stepName}' not found`);
+  for (let i = idx + 1; i < lines.length; i++) {
+    if (/^\s+- name:/.test(lines[i])) break;
+    const match = /^\s+if:\s*(.+)$/.exec(lines[i]);
+    if (match) return match[1].trim();
+  }
+  return null;
+}
+
+function extractJobIf(yaml: string, jobName: string): string {
+  const lines = yaml.split("\n");
+  const idx = lines.findIndex((l) => new RegExp(`^  ${jobName}:$`).test(l));
+  if (idx === -1) throw new Error(`Job '${jobName}' not found`);
+  for (let i = idx + 1; i < lines.length; i++) {
+    if (/^  \S/.test(lines[i])) break;
+    if (/^    if: >-$/.test(lines[i])) {
+      const expr: string[] = [];
+      for (let j = i + 1; j < lines.length; j++) {
+        if (!lines[j].startsWith("      ")) break;
+        expr.push(lines[j].trim());
+      }
+      return expr.join(" ");
+    }
+    const single = /^    if:\s*(.+)$/.exec(lines[i]);
+    if (single) return single[1].trim();
+  }
+  throw new Error(`Job '${jobName}' has no if condition`);
 }
 
 function extractWorkflowCallInputs(yaml: string): Set<string> {
@@ -76,28 +109,97 @@ function extractTemplateWithKeys(yaml: string): string[] {
   return out;
 }
 
-function runBashOutputs(script: string, env: Record<string, string>): Record<string, string> {
+function runBash(
+  script: string,
+  env: Record<string, string>,
+  cwd?: string,
+): { code: number; stdout: string; stderr: string; outputs: Record<string, string> } {
   const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "wf-plan-"));
   const ghOut = path.join(tmp, "github-output");
   fs.writeFileSync(ghOut, "");
   try {
     const proc = Bun.spawnSync(["bash", "-c", script], {
-      env: { PATH: process.env.PATH ?? "", GITHUB_OUTPUT: ghOut, ...env },
+      cwd,
+      env: { PATH: process.env.PATH ?? "", GITHUB_OUTPUT: ghOut, GIT_CONFIG_GLOBAL: "/dev/null", ...env },
       stdout: "pipe",
       stderr: "pipe",
     });
-    if (proc.exitCode !== 0) {
-      throw new Error(`plan script failed (${proc.exitCode}): ${new TextDecoder().decode(proc.stderr)}`);
-    }
     const outputs: Record<string, string> = {};
     for (const line of fs.readFileSync(ghOut, "utf8").split("\n")) {
       const eq = line.indexOf("=");
       if (eq !== -1) outputs[line.slice(0, eq)] = line.slice(eq + 1);
     }
-    return outputs;
+    return {
+      code: proc.exitCode ?? 1,
+      stdout: new TextDecoder().decode(proc.stdout),
+      stderr: new TextDecoder().decode(proc.stderr),
+      outputs,
+    };
   } finally {
     fs.rmSync(tmp, { recursive: true, force: true });
   }
+}
+
+function runBashOutputs(script: string, env: Record<string, string>, cwd?: string): Record<string, string> {
+  const res = runBash(script, env, cwd);
+  if (res.code !== 0) {
+    throw new Error(`script failed (${res.code}): ${res.stdout}\n${res.stderr}`);
+  }
+  return res.outputs;
+}
+
+function git(cwd: string, args: string[]): string {
+  const proc = Bun.spawnSync(["git", ...args], {
+    cwd,
+    env: {
+      PATH: process.env.PATH ?? "",
+      GIT_CONFIG_GLOBAL: "/dev/null",
+      GIT_AUTHOR_NAME: "Test",
+      GIT_AUTHOR_EMAIL: "test@example.com",
+      GIT_COMMITTER_NAME: "Test",
+      GIT_COMMITTER_EMAIL: "test@example.com",
+    },
+    stdout: "pipe",
+    stderr: "pipe",
+  });
+  if (proc.exitCode !== 0) {
+    throw new Error(`git ${args.join(" ")} failed: ${new TextDecoder().decode(proc.stderr)}`);
+  }
+  return new TextDecoder().decode(proc.stdout).trim();
+}
+
+function evalGithubExpr(expr: string, ctx: {
+  github: {
+    event_name: string;
+    repository: string;
+    event: {
+      action?: string;
+      review?: { state?: string; user?: { type?: string }; author_association?: string };
+      pull_request?: { number?: string | number; head?: { repo?: { full_name?: string } } };
+    };
+  };
+  steps?: Record<string, { outcome?: string; outputs?: Record<string, string> }>;
+  env?: Record<string, string>;
+  inputs?: Record<string, string>;
+}): boolean {
+  const jsExpr = expr.replace(/\.([A-Za-z_][A-Za-z0-9_-]*-[A-Za-z0-9_-]*)/g, '["$1"]');
+  const fn = new Function(
+    "github",
+    "steps",
+    "env",
+    "inputs",
+    "fromJSON",
+    "contains",
+    `return Boolean(${jsExpr});`,
+  );
+  return fn(
+    ctx.github,
+    ctx.steps ?? {},
+    ctx.env ?? {},
+    ctx.inputs ?? {},
+    (s: string) => JSON.parse(s),
+    (arr: unknown[], item: unknown) => Array.isArray(arr) && arr.includes(item),
+  );
 }
 
 describe("Phase 1 reusable workflows and templates", () => {
@@ -120,9 +222,9 @@ describe("Phase 1 reusable workflows and templates", () => {
     }
   });
 
-  test("code-extra-validations plan script handles PR to main, base/* PR to release, No Changelog Needed, and workflow_dispatch", () => {
+  test("code-extra-validations plan script handles PR to main, base/* PR to release, No Changelog Needed, workflow_dispatch, and fails on invalid JSON", () => {
     const yaml = readFile(WORKFLOWS, "code-extra-validations.yml");
-    const planScript = extractStepRun(yaml, "Resolve which validations run");
+    const planScript = extractStepBlock(yaml, "Resolve which validations run", "run");
     const baseEnv = {
       BASE_PREFIX: "base/",
       HAS_NO_CHANGELOG_LABEL: "false",
@@ -134,7 +236,6 @@ describe("Phase 1 reusable workflows and templates", () => {
       CHANGELOG_ENTRY_CMD: "ce.sh",
     };
 
-    // 1. base/* PR into main: main-target rules apply, changelog-entry MUST NOT contradict changelog-validation
     const baseIntoMain = runBashOutputs(planScript, {
       ...baseEnv,
       EVENT_NAME: "pull_request",
@@ -148,7 +249,6 @@ describe("Phase 1 reusable workflows and templates", () => {
     expect(baseIntoMain["changelog-entry"]).toBe("false");
     expect(baseIntoMain["fetch-depth"]).toBe("1");
 
-    // 2. base/* PR into release/1.2 touching PHP: both changelog checks run with fetch-depth 0
     const baseIntoRelease = runBashOutputs(planScript, {
       ...baseEnv,
       EVENT_NAME: "pull_request",
@@ -163,7 +263,6 @@ describe("Phase 1 reusable workflows and templates", () => {
     expect(baseIntoRelease["changelog-entry"]).toBe("true");
     expect(baseIntoRelease["fetch-depth"]).toBe("0");
 
-    // 3. base/* PR with No Changelog Needed label: both changelog checks skipped
     const exempt = runBashOutputs(planScript, {
       ...baseEnv,
       EVENT_NAME: "pull_request",
@@ -177,7 +276,6 @@ describe("Phase 1 reusable workflows and templates", () => {
     expect(exempt["changelog-entry"]).toBe("false");
     expect(exempt["run-any"]).toBe("false");
 
-    // 4. workflow_dispatch on feature branch: NOT treated as main merge, uses full history for non-main diff
     const dispatch = runBashOutputs(planScript, {
       ...baseEnv,
       EVENT_NAME: "workflow_dispatch",
@@ -189,12 +287,35 @@ describe("Phase 1 reusable workflows and templates", () => {
     expect(dispatch["is-main-target"]).toBe("false");
     expect(dispatch["changelog-validation"]).toBe("true");
     expect(dispatch["fetch-depth"]).toBe("0");
+
+    const badJson = runBash(planScript, {
+      ...baseEnv,
+      EVENT_NAME: "pull_request",
+      HEAD_REF: "feat/x",
+      BASE_REF: "main",
+      CURRENT_REF: "refs/pull/4/merge",
+      GROUPS_JSON: "{broken",
+    });
+    expect(badJson.code).not.toBe(0);
+    expect(badJson.stdout).toContain("Invalid or incomplete changed-files groups JSON");
+
+    const missingKey = runBash(planScript, {
+      ...baseEnv,
+      EVENT_NAME: "pull_request",
+      HEAD_REF: "feat/x",
+      BASE_REF: "main",
+      CURRENT_REF: "refs/pull/4/merge",
+      GROUPS_JSON: JSON.stringify({ views: true }),
+    });
+    expect(missingKey.code).not.toBe(0);
   });
 
-  test("code-standards php-standards plan skips PHP setup when only security check runs", () => {
+  test("code-standards plan scripts skip PHP setup for security-only and fail loudly on invalid groups JSON", () => {
     const yaml = readFile(WORKFLOWS, "code-standards.yml");
-    const planScript = extractStepRun(yaml, "Plan PHP standard steps");
-    const out = runBashOutputs(planScript, {
+    const phpPlan = extractStepBlock(yaml, "Plan PHP standard steps", "run");
+    const fePlan = extractStepBlock(yaml, "Plan frontend and docs steps", "run");
+
+    const out = runBashOutputs(phpPlan, {
       GROUPS_JSON: JSON.stringify({ php: true, "hardcoded-labels": false }),
       PHPCS_CMD: "",
       SECURITY_CMD: "sec.sh",
@@ -203,27 +324,339 @@ describe("Phase 1 reusable workflows and templates", () => {
     expect(out["run-any"]).toBe("true");
     expect(out["needs-php"]).toBe("false");
     expect(out["security"]).toBe("true");
+
+    expect(
+      runBash(phpPlan, {
+        GROUPS_JSON: "{}",
+        PHPCS_CMD: "phpcs",
+        SECURITY_CMD: "",
+        LABELS_CMD: "",
+      }).code,
+    ).not.toBe(0);
+
+    expect(
+      runBash(fePlan, {
+        GROUPS_JSON: "not-json",
+        CSPELL_CMD: "cspell",
+        MD_CMD: "",
+        TS_CMD: "",
+        FE_CMD: "",
+      }).code,
+    ).not.toBe(0);
   });
 
-  test("generate-zip enforces collaborator permission API check, SHA pins, HTTPS Slack POST, and non-actionable review concurrency isolation", () => {
+  test("moving origin/main does not satisfy changelog.txt check or pollute changed-file spell check", () => {
+    const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "wf-moving-base-"));
+    try {
+      const originDir = path.join(tmp, "origin.git");
+      const workDir = path.join(tmp, "work");
+      const otherDir = path.join(tmp, "other");
+      fs.mkdirSync(originDir);
+      git(originDir, ["init", "--bare", "-b", "main"]);
+
+      git(tmp, ["clone", originDir, workDir]);
+      fs.writeFileSync(path.join(workDir, "changelog.txt"), "1.0.0\n");
+      fs.writeFileSync(path.join(workDir, "app.php"), "<?php echo 1;\n");
+      fs.mkdirSync(path.join(workDir, "changelog"));
+      fs.writeFileSync(path.join(workDir, "changelog", ".gitkeep"), "");
+      git(workDir, ["add", "."]);
+      git(workDir, ["commit", "-m", "init"]);
+      git(workDir, ["push", "-u", "origin", "main"]);
+      const baseSha = git(workDir, ["rev-parse", "HEAD"]);
+
+      // PR branch modifies only app.php (NOT changelog.txt)
+      git(workDir, ["checkout", "-b", "pr-branch"]);
+      fs.writeFileSync(path.join(workDir, "app.php"), "<?php echo 2;\n");
+      git(workDir, ["add", "app.php"]);
+      git(workDir, ["commit", "-m", "pr change"]);
+
+      // Another PR merges to origin/main modifying changelog.txt and adding unrelated.md
+      git(tmp, ["clone", originDir, otherDir]);
+      fs.writeFileSync(path.join(otherDir, "changelog.txt"), "1.0.1\n1.0.0\n");
+      fs.writeFileSync(path.join(otherDir, "unrelated.md"), "other pr doc\n");
+      git(otherDir, ["add", "."]);
+      git(otherDir, ["commit", "-m", "other pr on main"]);
+      git(otherDir, ["push", "origin", "main"]);
+
+      // 1. Validate changelog against pinned BASE_SHA must FAIL (even though origin/main touched changelog.txt)
+      const extraYaml = readFile(WORKFLOWS, "code-extra-validations.yml");
+      const validateChangelog = extractStepBlock(extraYaml, "Validate changelog", "run");
+      const changelogRes = runBash(
+        validateChangelog,
+        {
+          EVENT_NAME: "pull_request",
+          BASE_REF: "main",
+          BASE_SHA: baseSha,
+          CURRENT_REF: "refs/pull/9/merge",
+          IS_MAIN_TARGET: "true",
+          FETCH_DEPTH: "1",
+          CMD: "unused",
+          GH_TOKEN: "tok",
+          SERVER_URL: "https://github.com",
+        },
+        workDir,
+      );
+      expect(changelogRes.code).toBe(1);
+      expect(changelogRes.stdout).toContain("changelog.txt should have changes");
+
+      // 2. Spell check on PR changed files must pass ONLY app.php, NOT unrelated.md from moved origin/main
+      const csYaml = readFile(WORKFLOWS, "code-standards.yml");
+      const spellScript = extractStepBlock(csYaml, "Run spell check", "run");
+      const seenFilesPath = path.join(tmp, "seen-files.txt");
+      const spellRes = runBash(
+        spellScript,
+        {
+          EVENT_NAME: "pull_request",
+          BASE_REF: "main",
+          BASE_SHA: baseSha,
+          FULL_CMD: "echo FULL",
+          CHANGED_CMD: `printf '%s\\n' > ${JSON.stringify(seenFilesPath)}`,
+          GH_TOKEN: "tok",
+          SERVER_URL: "https://github.com",
+        },
+        workDir,
+      );
+      expect(spellRes.code).toBe(0);
+      const checkedFiles = fs.readFileSync(seenFilesPath, "utf8").trim().split("\n").filter(Boolean);
+      expect(checkedFiles).toEqual(["app.php"]);
+    } finally {
+      fs.rmSync(tmp, { recursive: true, force: true });
+    }
+  });
+
+  test("generate-zip enforces job and step authorization gates for reviewers, bots, forks, and moved PR heads", async () => {
     const workflow = readFile(WORKFLOWS, "generate-zip.yml");
     const template = readFile(TEMPLATES, "generate-zip.yml");
 
-    expect(workflow).toContain("getCollaboratorPermissionLevel");
-    expect(workflow).toContain("['admin', 'maintain', 'write'].includes(data.permission)");
+    // 1. Evaluate job-level `if` gate for bots, forks, comment-only reviews, and same-repo approvals
+    const zipJobIf = extractJobIf(workflow, "zip");
+    const baseReviewCtx = {
+      github: {
+        event_name: "pull_request_review",
+        repository: "stellarwp/demo",
+        event: {
+          action: "submitted",
+          review: { state: "approved", user: { type: "User" }, author_association: "MEMBER" },
+          pull_request: { number: 42, head: { repo: { full_name: "stellarwp/demo" } } },
+        },
+      },
+    };
+    expect(evalGithubExpr(zipJobIf, baseReviewCtx)).toBe(true);
+    expect(
+      evalGithubExpr(zipJobIf, {
+        github: {
+          ...baseReviewCtx.github,
+          event: { ...baseReviewCtx.github.event, review: { ...baseReviewCtx.github.event.review, user: { type: "Bot" } } },
+        },
+      }),
+    ).toBe(false);
+    expect(
+      evalGithubExpr(zipJobIf, {
+        github: {
+          ...baseReviewCtx.github,
+          event: {
+            ...baseReviewCtx.github.event,
+            pull_request: { number: 42, head: { repo: { full_name: "attacker/demo" } } },
+          },
+        },
+      }),
+    ).toBe(false);
+    expect(
+      evalGithubExpr(zipJobIf, {
+        github: {
+          ...baseReviewCtx.github,
+          event: { ...baseReviewCtx.github.event, review: { ...baseReviewCtx.github.event.review, state: "commented" } },
+        },
+      }),
+    ).toBe(false);
+
+    // 2. Execute extracted collaborator permission check script for read-only vs write/maintain/admin
+    const authScript = extractStepBlock(workflow, "Verify reviewer has write permission", "script");
+    const runAuth = async (permission: string) => {
+      const outputs: Record<string, string> = {};
+      const AsyncFunction = Object.getPrototypeOf(async function () {}).constructor;
+      await new AsyncFunction("github", "context", "core", authScript)(
+        {
+          rest: {
+            repos: {
+              getCollaboratorPermissionLevel: async () => ({ data: { permission } }),
+            },
+          },
+        },
+        { repo: { owner: "stellarwp", repo: "demo" }, payload: { review: { user: { login: "alice" } } } },
+        {
+          setOutput: (k: string, v: string) => {
+            outputs[k] = v;
+          },
+          notice: () => {},
+        },
+      );
+      return outputs.authorized;
+    };
+    expect(await runAuth("read")).toBe("false");
+    expect(await runAuth("triage")).toBe("false");
+    expect(await runAuth("write")).toBe("true");
+    expect(await runAuth("maintain")).toBe("true");
+    expect(await runAuth("admin")).toBe("true");
+
+    // 3. Verify every privileged step is blocked when reviewer-auth returns authorized='false'
+    const unauthorizedSteps = {
+      "reviewer-auth": { outcome: "success", outputs: { authorized: "false" } },
+      build: { outcome: "skipped", outputs: {} },
+      "head-check": { outcome: "skipped", outputs: {} },
+      "node-check": { outcome: "skipped", outputs: {} },
+    };
+    const fullEnv = { S3_CONFIGURED: "true", SLACK_CONFIGURED: "true", NPM_AUTH_CONFIGURED: "true" };
+    const fullInputs = { "slack-webhook-url": "https://example.com", "slack-channel": "C1", "slack-thread": "T1" };
+
+    for (const stepName of [
+      "Check out target ref",
+      "Configure temporary npmrc for GitHub Packages",
+      "Build and package zip",
+      "Upload zip artifact",
+      "Upload zip to S3",
+      "Post zip link on pull request",
+      "Notify Slack",
+    ]) {
+      const stepIf = extractStepIf(workflow, stepName);
+      expect(stepIf).not.toBeNull();
+      expect(
+        evalGithubExpr(stepIf!, {
+          github: baseReviewCtx.github,
+          steps: unauthorizedSteps,
+          env: fullEnv,
+          inputs: fullInputs,
+        }),
+      ).toBe(false);
+    }
+
+    // 4. Execute extracted PR head-changed check script and verify stale head blocks PR comment
+    const headScript = extractStepBlock(workflow, "Verify PR head has not moved past the built commit", "script");
+    const runHeadCheck = async (builtSha: string, liveSha: string) => {
+      const outputs: Record<string, string> = {};
+      const prev = process.env.BUILT_SHA;
+      process.env.BUILT_SHA = builtSha;
+      try {
+        const AsyncFunction = Object.getPrototypeOf(async function () {}).constructor;
+        await new AsyncFunction("github", "context", "core", headScript)(
+          { rest: { pulls: { get: async () => ({ data: { head: { sha: liveSha } } }) } } },
+          { repo: { owner: "stellarwp", repo: "demo" }, payload: { pull_request: { number: 42 } } },
+          {
+            setOutput: (k: string, v: string) => {
+              outputs[k] = v;
+            },
+            notice: () => {},
+          },
+        );
+      } finally {
+        if (prev === undefined) delete process.env.BUILT_SHA;
+        else process.env.BUILT_SHA = prev;
+      }
+      return outputs["is-current"];
+    };
+    expect(await runHeadCheck("aaa111", "aaa111")).toBe("true");
+    expect(await runHeadCheck("aaa111", "bbb222")).toBe("false");
+
+    const postCommentIf = extractStepIf(workflow, "Post zip link on pull request")!;
+    expect(
+      evalGithubExpr(postCommentIf, {
+        github: baseReviewCtx.github,
+        steps: { build: { outcome: "success" }, "head-check": { outputs: { "is-current": "false" } } },
+        env: fullEnv,
+      }),
+    ).toBe(false);
+
+    // 5. Verify pinned setup actions, HTTPS Slack enforcement, and separated invalidation concurrency
     expect(workflow).toContain("oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6");
     expect(workflow).toContain("shivammathur/setup-php@eb7c497e18156a6bbabfef1d3a82760b9eda3962");
     expect(workflow).toContain("curl -q -fsS --proto '=https' --proto-redir '=https' -X POST");
-    expect(workflow).toContain("fetch-depth: ${{ env.PRODUCTION == 'yes' && '0' || '1' }}");
+    expect(template).toContain("generate-zip-invalidate-");
+    expect(template).toContain("generate-zip-build-");
+    expect(template).toContain("queue: max");
     expect(template).toContain("slack-webhook-url:");
-    expect(template).toContain("github.event.review.state == 'approved'");
   });
 
-  test("php-tests sets up PHP before download-plugins and cleans up slic", () => {
+  test("php-tests rejects plugin collisions with target checkout and fingerprints install config in cache key", () => {
     const workflow = readFile(WORKFLOWS, "php-tests.yml");
     expect(workflow.indexOf("$/" + ".github/actions/download-plugins")).toBeGreaterThan(
       workflow.indexOf("shivammathur/setup-php@v2"),
     );
     expect(workflow).toContain("uses: $/.github/actions/cleanup-slic");
+
+    // 1. Validate plugin dependency collision check
+    const validatePlugins = extractStepBlock(workflow, "Validate plugin dependencies against target checkout", "run");
+    expect(
+      runBash(validatePlugins, {
+        TARGET_DIR: "my-plugin",
+        PLUGINS_GLOBAL: "owner/my-plugin",
+        PLUGINS_BIN: "",
+      }).code,
+    ).toBe(1);
+    expect(
+      runBash(validatePlugins, {
+        TARGET_DIR: "my-plugin",
+        PLUGINS_GLOBAL: "",
+        PLUGINS_BIN: "my-plugin",
+      }).code,
+    ).toBe(1);
+    expect(
+      runBash(validatePlugins, {
+        TARGET_DIR: "my-plugin",
+        PLUGINS_GLOBAL: "woocommerce\nowner/helper-plugin",
+        PLUGINS_BIN: "",
+      }).code,
+    ).toBe(0);
+
+    // 2. Verify cache fingerprint changes when composer-install-args or post-install-command changes
+    const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "wf-cache-hash-"));
+    try {
+      const targetDir = path.join(tmp, "my-plugin");
+      fs.mkdirSync(targetDir);
+      git(targetDir, ["init", "-b", "main"]);
+      fs.writeFileSync(path.join(targetDir, "composer.json"), '{"name":"a/b"}\n');
+      fs.writeFileSync(path.join(targetDir, "composer.lock"), "{}\n");
+      git(targetDir, ["add", "."]);
+      git(targetDir, ["commit", "-m", "init"]);
+
+      const hashScript = extractStepBlock(workflow, "Hash Composer files and resolve cache paths", "run");
+      const h1 = runBashOutputs(
+        hashScript,
+        {
+          TARGET_DIR: "my-plugin",
+          HASH_FILES: "composer.json composer.lock",
+          CACHE_PATHS: "vendor",
+          INSTALL_ARGS: "--no-interaction",
+          POST_INSTALL_COMMAND: "",
+        },
+        tmp,
+      ).hash;
+      const h2 = runBashOutputs(
+        hashScript,
+        {
+          TARGET_DIR: "my-plugin",
+          HASH_FILES: "composer.json composer.lock",
+          CACHE_PATHS: "vendor",
+          INSTALL_ARGS: "--no-interaction --no-dev",
+          POST_INSTALL_COMMAND: "",
+        },
+        tmp,
+      ).hash;
+      const h3 = runBashOutputs(
+        hashScript,
+        {
+          TARGET_DIR: "my-plugin",
+          HASH_FILES: "composer.json composer.lock",
+          CACHE_PATHS: "vendor",
+          INSTALL_ARGS: "--no-interaction",
+          POST_INSTALL_COMMAND: "composer strauss",
+        },
+        tmp,
+      ).hash;
+      expect(h1).not.toBe(h2);
+      expect(h1).not.toBe(h3);
+      expect(h2).not.toBe(h3);
+    } finally {
+      fs.rmSync(tmp, { recursive: true, force: true });
+    }
   });
 });
