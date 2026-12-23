@@ -3,12 +3,11 @@
  * Batch runner for Codeception suites on a single booted slic stack.
  */
 
+import crypto from "node:crypto";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 
-const SNAPSHOT_FILENAME = "ci-slic-batch-snapshot.sql";
-const SNAPSHOT_CONTAINER_PATH = `/var/www/html/wp-content/${SNAPSHOT_FILENAME}`;
 const SUITE_NAME_RE = /^[A-Za-z0-9._-]+$/;
 const ANSI_RE = /\x1b\[[0-9;]*m/g;
 
@@ -38,10 +37,15 @@ export function parseSuites(raw: string): string[] {
     throw new Error("No suites specified. Pass a comma- or newline-separated list in `suites`.");
   }
 
+  const seen = new Set<string>();
   for (const suite of suites) {
     if (!SUITE_NAME_RE.test(suite) || suite === "." || suite === "..") {
       throw new Error(`Invalid suite name '${suite}': only letters, digits, '.', '_' and '-' are allowed.`);
     }
+    if (seen.has(suite)) {
+      throw new Error(`Duplicate suite name '${suite}' in batch.`);
+    }
+    seen.add(suite);
   }
   return suites;
 }
@@ -49,6 +53,7 @@ export function parseSuites(raw: string): string[] {
 export function splitArgs(raw: string): string[] {
   const args: string[] = [];
   let current = "";
+  let hasToken = false;
   let quote: "'" | '"' | null = null;
   let escape = false;
 
@@ -56,6 +61,7 @@ export function splitArgs(raw: string): string[] {
     const ch = raw[i];
     if (escape) {
       current += ch;
+      hasToken = true;
       escape = false;
       continue;
     }
@@ -73,19 +79,25 @@ export function splitArgs(raw: string): string[] {
     }
     if (ch === "'" || ch === '"') {
       quote = ch;
+      hasToken = true;
     } else if (/\s/.test(ch)) {
-      if (current.length > 0) {
+      if (hasToken) {
         args.push(current);
         current = "";
+        hasToken = false;
       }
     } else {
       current += ch;
+      hasToken = true;
     }
+  }
+  if (escape) {
+    throw new Error("Trailing backslash in suite-args.");
   }
   if (quote) {
     throw new Error("Unterminated quote in suite-args.");
   }
-  if (current.length > 0) {
+  if (hasToken) {
     args.push(current);
   }
   return args;
@@ -97,6 +109,69 @@ function assertNotSymlink(targetPath: string, label: string): fs.Stats {
     throw new Error(`Refusing to operate on symlinked ${label}: ${targetPath}`);
   }
   return st;
+}
+
+function assertNoSymlinkBetween(root: string, targetPath: string, label: string): void {
+  const rel = path.relative(root, targetPath);
+  if (rel === "" || rel.startsWith("..") || path.isAbsolute(rel)) {
+    throw new Error(`Refusing to use ${label} outside ${root}: ${targetPath}`);
+  }
+  let current = root;
+  for (const part of rel.split(path.sep)) {
+    current = path.join(current, part);
+    try {
+      const st = fs.lstatSync(current);
+      if (st.isSymbolicLink()) {
+        throw new Error(`Refusing to operate through symlinked ${label} path: ${current}`);
+      }
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException)?.code === "ENOENT") {
+        break;
+      }
+      throw error;
+    }
+  }
+}
+
+export function resolveSafeOutputDir(
+  customOutputPath: string,
+  projectPath: string | null,
+  workspace: string,
+  runnerTemp: string,
+): string {
+  const realWorkspace = fs.realpathSync(workspace);
+  const realRunnerTemp = fs.realpathSync(runnerTemp);
+  const realProject = projectPath ? fs.realpathSync(projectPath) : null;
+
+  if (!customOutputPath) {
+    if (!realProject) {
+      throw new Error("Slic did not report the project path. Supply `output-path` for test output and JUnit staging.");
+    }
+    const defaultOut = path.join(realProject, "tests", "_output");
+    assertNoSymlinkBetween(realProject, defaultOut, "output-path");
+    return defaultOut;
+  }
+
+  const candidate = path.isAbsolute(customOutputPath)
+    ? path.resolve(customOutputPath)
+    : path.resolve(realWorkspace, customOutputPath);
+
+  const allowedRoots = [realProject, realWorkspace, realRunnerTemp].filter((r): r is string => Boolean(r));
+  const forbidden = new Set([path.parse(candidate).root, realWorkspace, realRunnerTemp, ...(realProject ? [realProject] : [])]);
+
+  if (forbidden.has(candidate)) {
+    throw new Error(`Refusing to clear unsafe output-path (cannot be root, workspace, or project root): ${candidate}`);
+  }
+
+  for (const root of allowedRoots) {
+    const rel = path.relative(root, candidate);
+    if (rel && !rel.startsWith("..") && !path.isAbsolute(rel)) {
+      assertNoSymlinkBetween(root, candidate, "output-path");
+      return candidate;
+    }
+  }
+
+  throw new Error(`Refusing to clear output-path outside workspace, project, or RUNNER_TEMP: ${candidate}`);
 }
 
 export function copyTreeSafe(src: string, dst: string, label: string): void {
@@ -118,6 +193,33 @@ export function copyTreeSafe(src: string, dst: string, label: string): void {
       fs.copyFileSync(srcEntry, dstEntry);
     } else {
       throw new Error(`Unsupported file type in ${label}: ${entry}`);
+    }
+  }
+}
+
+function copyFailureOutputSafe(src: string, dst: string, writeLog: (s: string) => void): void {
+  const srcStat = fs.lstatSync(src);
+  if (srcStat.isSymbolicLink() || !srcStat.isDirectory()) {
+    writeLog(`::warning::Skipping non-directory failure output path: ${src}\n`);
+    return;
+  }
+  fs.mkdirSync(dst, { recursive: true });
+
+  for (const entry of fs.readdirSync(src)) {
+    const srcEntry = path.join(src, entry);
+    const dstEntry = path.join(dst, entry);
+    const st = fs.lstatSync(srcEntry);
+
+    if (st.isSymbolicLink()) {
+      writeLog(`::warning::Skipping symlinked entry in failure _output: ${entry}\n`);
+      continue;
+    }
+    if (st.isDirectory()) {
+      copyFailureOutputSafe(srcEntry, dstEntry, writeLog);
+    } else if (st.isFile()) {
+      fs.copyFileSync(srcEntry, dstEntry);
+    } else {
+      writeLog(`::warning::Skipping non-regular entry in failure _output: ${entry}\n`);
     }
   }
 }
@@ -146,7 +248,9 @@ export function clearDirSafe(dir: string, label: string): void {
 export function stageJunitReport(outputDir: string, junitRoot: string, suite: string): boolean {
   if (!fs.existsSync(outputDir)) return false;
   const outStat = fs.lstatSync(outputDir);
-  if (outStat.isSymbolicLink() || !outStat.isDirectory()) return false;
+  if (outStat.isSymbolicLink() || !outStat.isDirectory()) {
+    throw new Error(`Refusing to stage JUnit report from non-directory output path: ${outputDir}`);
+  }
 
   const reportSrc = path.join(outputDir, "report.xml");
   let reportStat: fs.Stats;
@@ -211,7 +315,7 @@ function runCommand(
     if (stdout) streamLog(stdout);
     if (stderr) streamLog(stderr);
   }
-  return { exitCode: proc.exitCode, output: combined };
+  return { exitCode: proc.exitCode ?? 1, output: combined };
 }
 
 function selectTargetAndResolvePath(
@@ -234,8 +338,15 @@ function selectTargetAndResolvePath(
       throw new Error(`slic use ${target} failed (exit ${useRes.exitCode})`);
     }
     const afterRes = runCommand([slicBin, "using"], env);
-    if (afterRes.exitCode === 0) {
-      targetOutput = afterRes.output.replace(ANSI_RE, "");
+    if (afterRes.exitCode !== 0) {
+      throw new Error(`slic using failed after selecting '${target}' (exit ${afterRes.exitCode})`);
+    }
+    targetOutput = afterRes.output.replace(ANSI_RE, "");
+    const verifiedMatch = /^Using (.+)$/m.exec(targetOutput);
+    if (!verifiedMatch || verifiedMatch[1].trim() !== target) {
+      throw new Error(
+        `slic target verification failed: expected '${target}', got '${verifiedMatch ? verifiedMatch[1].trim() : "none"}'`,
+      );
     }
   }
 
@@ -259,14 +370,28 @@ function appendOutput(file: string | undefined, pairs: Record<string, string>): 
   fs.appendFileSync(file, content, "utf8");
 }
 
-function buildArtifactName(target: string, env: Record<string, string | undefined>): string {
+function buildInvocationId(env: Record<string, string | undefined>): string {
+  const ghOut = (env.GITHUB_OUTPUT ?? "").trim();
+  const suffix = crypto.randomBytes(4).toString("hex");
+  if (ghOut) {
+    const base = path.basename(ghOut).replace(/^set_output_/, "");
+    return `${base}-${suffix}`.replace(/[^a-zA-Z0-9._-]/g, "-");
+  }
+  return suffix;
+}
+
+function buildArtifactName(
+  target: string,
+  invocationId: string,
+  env: Record<string, string | undefined>,
+): string {
   const custom = (env.INPUT_ARTIFACT_NAME ?? "").trim();
   if (custom) return custom;
   const php = env.SLIC_PHP_VERSION || "unknown";
   const job = env.GITHUB_JOB || "job";
   const matrixIdx = env.MATRIX_JOB_INDEX || "0";
   const attempt = env.GITHUB_RUN_ATTEMPT || "1";
-  const raw = `test-output-${target}-php${php}-${job}-matrix${matrixIdx}-attempt${attempt}`;
+  const raw = `test-output-${target}-php${php}-${job}-matrix${matrixIdx}-attempt${attempt}-${invocationId}`;
   return raw.replace(/[^a-zA-Z0-9._-]/g, "-");
 }
 
@@ -290,49 +415,49 @@ export function runBatch(
   const failFast = (env.INPUT_FAIL_FAST ?? "false").trim().toLowerCase() === "true";
 
   const runnerTemp = (env.RUNNER_TEMP ?? "").trim() || os.tmpdir();
-  const batchRoot = path.join(runnerTemp, "slic-batch");
+  const workspace = (env.GITHUB_WORKSPACE ?? "").trim() || process.cwd();
+  const invocationId = buildInvocationId(env);
+  const batchRoot = path.join(runnerTemp, "slic-batch", invocationId);
   const failureDir = path.join(batchRoot, "failures");
-  fs.mkdirSync(batchRoot, { recursive: true });
   fs.mkdirSync(failureDir, { recursive: true });
 
   const projectPath = selectTargetAndResolvePath(slicBin, target, env, writeLog);
   const customOutputPath = (env.INPUT_OUTPUT_PATH ?? "").trim();
-  const outputDir = customOutputPath
-    ? path.isAbsolute(customOutputPath)
-      ? customOutputPath
-      : path.resolve(env.GITHUB_WORKSPACE || process.cwd(), customOutputPath)
-    : projectPath
-      ? path.join(projectPath, "tests", "_output")
-      : "";
+  const outputDir = resolveSafeOutputDir(customOutputPath, projectPath, workspace, runnerTemp);
 
   const wpDir = (env.SLIC_WP_DIR ?? "").trim() || path.join(path.dirname(slicBin), "_wordpress");
   const wpContentDir = path.join(wpDir, "wp-content");
   const muPluginsDir = path.join(wpContentDir, "mu-plugins");
-  const snapshotHostPath = path.join(wpContentDir, SNAPSHOT_FILENAME);
+  const snapshotFilename = `ci-slic-batch-snapshot-${invocationId}.sql`;
+  const snapshotContainerPath = `/var/www/html/wp-content/${snapshotFilename}`;
+  const snapshotHostPath = path.join(wpContentDir, snapshotFilename);
 
   const isolate = suites.length > 1;
   let muBackupDir: string | null = null;
-
-  if (isolate) {
-    assertNotSymlink(wpContentDir, "wp-content");
-    const expRes = runCommand([slicBin, "wp", "db", "export", SNAPSHOT_CONTAINER_PATH], env, writeLog);
-    if (expRes.exitCode !== 0) {
-      throw new Error(`Failed to export baseline WordPress DB snapshot (exit ${expRes.exitCode}).`);
-    }
-
-    if (!fs.existsSync(muPluginsDir)) {
-      fs.mkdirSync(muPluginsDir, { recursive: true });
-    }
-    assertNotSymlink(muPluginsDir, "wp-content/mu-plugins");
-    muBackupDir = fs.mkdtempSync(path.join(runnerTemp, "slic-mu-plugins-"));
-    copyTreeSafe(muPluginsDir, muBackupDir, "wp-content/mu-plugins");
-  }
+  let snapshotCreated = false;
 
   const results: SuiteResult[] = [];
   const failedSuites: string[] = [];
   let firstFailureCode = 0;
+  const artifactName = buildArtifactName(target, invocationId, env);
 
   try {
+    if (isolate) {
+      assertNotSymlink(wpContentDir, "wp-content");
+      const expRes = runCommand([slicBin, "wp", "db", "export", snapshotContainerPath], env, writeLog);
+      snapshotCreated = true;
+      if (expRes.exitCode !== 0) {
+        throw new Error(`Failed to export baseline WordPress DB snapshot (exit ${expRes.exitCode}).`);
+      }
+
+      if (!fs.existsSync(muPluginsDir)) {
+        fs.mkdirSync(muPluginsDir, { recursive: true });
+      }
+      assertNotSymlink(muPluginsDir, "wp-content/mu-plugins");
+      muBackupDir = fs.mkdtempSync(path.join(runnerTemp, "slic-mu-plugins-"));
+      copyTreeSafe(muPluginsDir, muBackupDir, "wp-content/mu-plugins");
+    }
+
     let stopped = false;
 
     for (let i = 0; i < suites.length; i++) {
@@ -351,7 +476,7 @@ export function runBatch(
           if (resetRes.exitCode !== 0) {
             throw new Error(`Failed to reset WordPress DB before suite '${suite}' (exit ${resetRes.exitCode}).`);
           }
-          const importRes = runCommand([slicBin, "wp", "db", "import", SNAPSHOT_CONTAINER_PATH], env, writeLog);
+          const importRes = runCommand([slicBin, "wp", "db", "import", snapshotContainerPath], env, writeLog);
           if (importRes.exitCode !== 0) {
             throw new Error(`Failed to import baseline DB snapshot before suite '${suite}' (exit ${importRes.exitCode}).`);
           }
@@ -365,7 +490,7 @@ export function runBatch(
           }
         }
 
-        if (outputDir && fs.existsSync(outputDir)) {
+        if (fs.existsSync(outputDir)) {
           clearDirSafe(outputDir, "test _output directory");
         }
 
@@ -377,9 +502,7 @@ export function runBatch(
         const res = runCommand(runArgs, env, writeLog);
         const durationMs = Date.now() - started;
 
-        if (outputDir) {
-          stageJunitReport(outputDir, batchRoot, suite);
-        }
+        stageJunitReport(outputDir, batchRoot, suite);
 
         if (res.exitCode === 0) {
           results.push({ suite, status: "PASS", durationMs, exitCode: 0 });
@@ -391,17 +514,28 @@ export function runBatch(
           const suiteFailDir = path.join(failureDir, suite);
           fs.mkdirSync(suiteFailDir, { recursive: true });
           fs.writeFileSync(path.join(suiteFailDir, "output.log"), res.output, "utf8");
-          if (outputDir && fs.existsSync(outputDir)) {
-            const outStat = fs.lstatSync(outputDir);
-            if (!outStat.isSymbolicLink() && outStat.isDirectory()) {
-              copyTreeSafe(outputDir, path.join(suiteFailDir, "_output"), "failure _output");
-            }
+          if (fs.existsSync(outputDir)) {
+            copyFailureOutputSafe(outputDir, path.join(suiteFailDir, "_output"), writeLog);
           }
 
           writeLog(`::error::Codeception suite '${suite}' failed with exit code ${res.exitCode}.\n`);
           if (failFast) {
             stopped = true;
           }
+        }
+      } catch (error) {
+        const durationMs = Date.now() - started;
+        const message = error instanceof Error ? error.message : String(error);
+        failedSuites.push(suite);
+        if (firstFailureCode === 0) firstFailureCode = 1;
+        results.push({ suite, status: "FAIL", durationMs, exitCode: 1 });
+
+        const suiteFailDir = path.join(failureDir, suite);
+        fs.mkdirSync(suiteFailDir, { recursive: true });
+        fs.writeFileSync(path.join(suiteFailDir, "output.log"), `${message}\n`, "utf8");
+        writeLog(`::error::Suite '${suite}' aborted: ${message}\n`);
+        if (failFast) {
+          stopped = true;
         }
       } finally {
         writeLog("::endgroup::\n");
@@ -411,7 +545,7 @@ export function runBatch(
     if (muBackupDir) {
       fs.rmSync(muBackupDir, { recursive: true, force: true });
     }
-    if (isolate) {
+    if (isolate && snapshotCreated) {
       try {
         const snapStat = fs.lstatSync(snapshotHostPath);
         if (snapStat.isFile() && !snapStat.isSymbolicLink()) {
@@ -419,29 +553,30 @@ export function runBatch(
         }
       } catch (error) {
         if ((error as NodeJS.ErrnoException)?.code !== "ENOENT") {
-          throw error;
+          writeLog(`::warning::Could not remove temporary DB snapshot: ${(error as Error).message}\n`);
         }
       }
     }
-  }
 
-  const summaryPath = (env.GITHUB_STEP_SUMMARY ?? "").trim();
-  if (summaryPath) {
-    fs.appendFileSync(
-      summaryPath,
-      formatSummaryMarkdown(target, env.SLIC_PHP_VERSION ?? "", results),
-      "utf8",
-    );
-  }
+    if (results.length > 0) {
+      const summaryPath = (env.GITHUB_STEP_SUMMARY ?? "").trim();
+      if (summaryPath) {
+        fs.appendFileSync(
+          summaryPath,
+          formatSummaryMarkdown(target, env.SLIC_PHP_VERSION ?? "", results),
+          "utf8",
+        );
+      }
+    }
 
-  const artifactName = buildArtifactName(target, env);
-  appendOutput(env.GITHUB_OUTPUT, {
-    "failed-suites": failedSuites.join(","),
-    "has-failures": failedSuites.length > 0 ? "true" : "false",
-    "junit-dir": batchRoot,
-    "failure-dir": failureDir,
-    "artifact-name": artifactName,
-  });
+    appendOutput(env.GITHUB_OUTPUT, {
+      "failed-suites": failedSuites.join(","),
+      "has-failures": failedSuites.length > 0 ? "true" : "false",
+      "junit-dir": batchRoot,
+      "failure-dir": failureDir,
+      "artifact-name": artifactName,
+    });
+  }
 
   return {
     exitCode: firstFailureCode,

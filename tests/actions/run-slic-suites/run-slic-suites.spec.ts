@@ -5,27 +5,32 @@ import path from "node:path";
 import {
   formatSummaryMarkdown,
   parseSuites,
+  resolveSafeOutputDir,
   runBatch,
   splitArgs,
   stageJunitReport,
 } from "../../../.github/actions/run-slic-suites/run-slic-suites.ts";
 
 describe("run-slic-suites helpers", () => {
-  test("parseSuites splits comma and newline lists and rejects unsafe names", () => {
+  test("parseSuites splits comma and newline lists and rejects unsafe or duplicate names", () => {
     expect(parseSuites("integration, wpunit\nsnapshot")).toEqual(["integration", "wpunit", "snapshot"]);
     expect(() => parseSuites("")).toThrow(/No suites specified/);
     expect(() => parseSuites("integration,../evil")).toThrow(/Invalid suite name/);
     expect(() => parseSuites("a/b")).toThrow(/Invalid suite name/);
+    expect(() => parseSuites("wpunit,wpunit")).toThrow(/Duplicate suite name/);
   });
 
-  test("splitArgs handles whitespace and quoted values", () => {
-    expect(splitArgs('--ext DotReporter --group "slow tests"')).toEqual([
+  test("splitArgs handles whitespace, empty quoted values, and errors", () => {
+    expect(splitArgs('--ext DotReporter --group "slow tests" --empty ""')).toEqual([
       "--ext",
       "DotReporter",
       "--group",
       "slow tests",
+      "--empty",
+      "",
     ]);
     expect(() => splitArgs('--group "unterminated')).toThrow(/Unterminated quote/);
+    expect(() => splitArgs("--trailing \\")).toThrow(/Trailing backslash/);
   });
 
   test("formatSummaryMarkdown renders clean table with PASS, FAIL, and SKIPPED rows", () => {
@@ -85,15 +90,33 @@ cmd="\${1:-}"
 shift || true
 case "$cmd" in
   using)
-    echo "Using sfwd-lms"
-    echo "Full target path: ${projectDir}"
+    if [ -n "\${FAIL_SECOND_USING:-}" ] && [ -f "${tmp}/used-once" ]; then
+      exit 1
+    fi
+    if [ -n "\${NO_PROJECT_PATH:-}" ]; then
+      echo "Using site"
+      exit 0
+    fi
+    if [ -n "\${INITIAL_TARGET:-}" ] && [ ! -f "${tmp}/used-once" ]; then
+      echo "Using \${INITIAL_TARGET}"
+      echo "Full target path: ${tmp}/other-project"
+    else
+      echo "Using sfwd-lms"
+      echo "Full target path: ${projectDir}"
+    fi
     ;;
   use)
+    touch "${tmp}/used-once"
     echo "Switched to $1"
     ;;
   wp)
     if [ "\${1:-}" = "db" ] && [ "\${2:-}" = "export" ]; then
-      echo "-- sql dump" > "${wpContent}/ci-slic-batch-snapshot.sql"
+      snap_name=$(basename "$3")
+      echo "-- sql dump" > "${wpContent}/$snap_name"
+    fi
+    if [ "\${1:-}" = "db" ] && [ "\${2:-}" = "reset" ] && [ -n "\${FAIL_DB_RESET:-}" ]; then
+      echo "db reset boom" >&2
+      exit 7
     fi
     ;;
   run)
@@ -101,7 +124,6 @@ case "$cmd" in
     mkdir -p "${outputDir}"
     printf '<testsuite name="%s" tests="1"/>\\n' "$suite" > "${outputDir}/report.xml"
     printf 'suite %s ran\\n' "$suite"
-    # Mutate mu-plugins during suite 1 so we can prove suite 2 gets a clean restore.
     if [ "$suite" = "integration" ]; then
       echo "<?php // dirty" > "${muPlugins}/dirty-from-integration.php"
       echo "<?php // modified" > "${muPlugins}/baseline-mu.php"
@@ -119,6 +141,9 @@ case "$cmd" in
     if [ -n "\${FAIL_SUITE:-}" ] && [ "$suite" = "$FAIL_SUITE" ]; then
       echo "failure detail for $suite" >&2
       echo "debug screenshot" > "${outputDir}/fail.txt"
+      if [ -n "\${SYMLINK_IN_OUTPUT:-}" ]; then
+        ln -s /etc/hosts "${outputDir}/sneaky-link"
+      fi
       exit 2
     fi
     ;;
@@ -180,18 +205,20 @@ esac
     ]);
 
     const calls = fs.readFileSync(callsLog, "utf8").trim().split("\n");
-    expect(calls.filter((c) => c === "wp db export /var/www/html/wp-content/ci-slic-batch-snapshot.sql").length).toBe(1);
+    expect(calls.filter((c) => c.startsWith("wp db export /var/www/html/wp-content/ci-slic-batch-snapshot-")).length).toBe(1);
     expect(calls.filter((c) => c === "wp db reset --yes").length).toBe(2);
-    expect(calls.filter((c) => c === "wp db import /var/www/html/wp-content/ci-slic-batch-snapshot.sql").length).toBe(2);
+    expect(calls.filter((c) => c.startsWith("wp db import /var/www/html/wp-content/ci-slic-batch-snapshot-")).length).toBe(2);
     expect(calls).toContain("run integration --ext DotReporter --debug");
     expect(calls).toContain("run wpunit --ext DotReporter --debug");
     expect(calls).toContain("run snapshot --ext DotReporter --debug");
 
-    expect(fs.existsSync(path.join(wpContent, "ci-slic-batch-snapshot.sql"))).toBe(false);
+    // Snapshot file cleaned up after batch.
+    const leftoverSql = fs.readdirSync(wpContent).filter((f) => f.endsWith(".sql"));
+    expect(leftoverSql).toEqual([]);
 
     expect(fs.existsSync(path.join(outputDir, "report.xml"))).toBe(false);
     for (const suite of ["integration", "wpunit", "snapshot"]) {
-      const staged = path.join(runnerTemp, "slic-batch", suite, "report.xml");
+      const staged = path.join(res.junitDir, suite, "report.xml");
       expect(fs.existsSync(staged)).toBe(true);
       expect(fs.readFileSync(staged, "utf8")).toContain(`name="${suite}"`);
     }
@@ -202,9 +229,14 @@ esac
     expect(summary).toContain("| `snapshot` | PASS |");
   });
 
-  test("continues remaining suites on middle-suite failure when fail-fast is false", () => {
-    const { result: res, logs } = runQuiet({ FAIL_SUITE: "wpunit", INPUT_FAIL_FAST: "false" });
+  test("continues remaining suites on middle-suite failure and skips symlinks in failure _output", () => {
+    const { result: res, logs } = runQuiet({
+      FAIL_SUITE: "wpunit",
+      SYMLINK_IN_OUTPUT: "1",
+      INPUT_FAIL_FAST: "false",
+    });
     expect(logs).toContain("::error::Codeception suite 'wpunit' failed with exit code 2.");
+    expect(logs).toContain("Skipping symlinked entry in failure _output: sneaky-link");
 
     expect(res.exitCode).toBe(2);
     expect(res.failedSuites).toEqual(["wpunit"]);
@@ -218,11 +250,25 @@ esac
     expect(fs.existsSync(failLog)).toBe(true);
     expect(fs.readFileSync(failLog, "utf8")).toContain("failure detail for wpunit");
     expect(fs.existsSync(path.join(res.failureDir, "wpunit", "_output", "fail.txt"))).toBe(true);
+    expect(fs.existsSync(path.join(res.failureDir, "wpunit", "_output", "sneaky-link"))).toBe(false);
     expect(fs.existsSync(path.join(res.failureDir, "integration"))).toBe(false);
 
     const out = fs.readFileSync(githubOutput, "utf8");
     expect(out).toContain("failed-suites=wpunit\n");
     expect(out).toContain("has-failures=true\n");
+  });
+
+  test("records mid-batch DB reset failure and still writes summary and GITHUB_OUTPUT", () => {
+    const { result: res } = runQuiet({ FAIL_SUITE: "integration", FAIL_DB_RESET: "1" });
+    expect(res.exitCode).toBe(2);
+    expect(res.failedSuites).toEqual(["integration", "wpunit", "snapshot"]);
+
+    const summary = fs.readFileSync(githubSummary, "utf8");
+    expect(summary).toContain("| `integration` | FAIL |");
+    expect(summary).toContain("| `wpunit` | FAIL |");
+    const out = fs.readFileSync(githubOutput, "utf8");
+    expect(out).toContain("has-failures=true\n");
+    expect(fs.existsSync(path.join(res.failureDir, "integration", "output.log"))).toBe(true);
   });
 
   test("stops after middle-suite failure when fail-fast is true and marks remaining suites SKIPPED", () => {
@@ -240,9 +286,35 @@ esac
     expect(calls).not.toContain("run snapshot");
   });
 
-  test("refuses symlinked entries inside wp-content/mu-plugins", () => {
+  test("refuses symlinked entries inside wp-content/mu-plugins and cleans up DB snapshot", () => {
     fs.symlinkSync("/etc/hosts", path.join(muPlugins, "evil-link.php"));
     expect(() => runQuiet()).toThrow(/Refusing to operate on symlinked/);
+    const leftoverSql = fs.readdirSync(wpContent).filter((f) => f.endsWith(".sql"));
+    expect(leftoverSql).toEqual([]);
+  });
+
+  test("refuses unsafe output-path (workspace root, project root, outside workspace, or symlinked ancestor)", () => {
+    expect(() => resolveSafeOutputDir(".", projectDir, tmp, runnerTemp)).toThrow(/unsafe output-path/);
+    expect(() => resolveSafeOutputDir(projectDir, projectDir, tmp, runnerTemp)).toThrow(/unsafe output-path/);
+    expect(() => resolveSafeOutputDir("/tmp/outside-everything", projectDir, tmp, runnerTemp)).toThrow(/outside workspace/);
+    const linkDir = path.join(projectDir, "linked-tests");
+    fs.symlinkSync("/tmp", linkDir);
+    expect(() => resolveSafeOutputDir(path.join(linkDir, "_output"), projectDir, tmp, runnerTemp)).toThrow(/symlinked/);
+  });
+
+  test("fails when target switch cannot be verified by second slic using", () => {
+    expect(() => runQuiet({ INITIAL_TARGET: "other", FAIL_SECOND_USING: "1" })).toThrow(/slic using failed after selecting/);
+  });
+
+  test("fails clearly when slic cannot resolve project path and no output-path is supplied", () => {
+    expect(() => runQuiet({ NO_PROJECT_PATH: "1", SLIC_TOOLBOX_TARGET: "site" })).toThrow(/did not report the project path/);
+  });
+
+  test("allocates distinct directories across repeated invocations in the same job", () => {
+    const first = runQuiet({ INPUT_SUITES: "wpunit" }).result;
+    const second = runQuiet({ INPUT_SUITES: "wpunit" }).result;
+    expect(first.junitDir).not.toBe(second.junitDir);
+    expect(first.artifactName).not.toBe(second.artifactName);
   });
 
   test("refuses symlinked report.xml in stageJunitReport", () => {
