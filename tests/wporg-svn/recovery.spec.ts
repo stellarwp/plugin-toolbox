@@ -304,6 +304,25 @@ if [ "$n" = ${number} ]; then ${command}; fi\n`,
     expect(result.code).not.toBe(0);
   });
 
+  test("workspace bunfig.toml preload cannot execute during release", async () => {
+    const poisonedDir = path.join(h.tmp, "poisoned-cwd");
+    const marker = path.join(h.tmp, "preload-ran");
+    fs.mkdirSync(poisonedDir);
+    fs.writeFileSync(path.join(poisonedDir, "evil.ts"), `require("node:fs").writeFileSync(${JSON.stringify(marker)}, "pwned");\n`);
+    fs.writeFileSync(path.join(poisonedDir, "bunfig.toml"), `preload = ["./evil.ts"]\n`);
+    fs.writeFileSync(path.join(h.tmp, "github-output"), "");
+    fs.writeFileSync(path.join(h.tmp, "github-summary"), "");
+    const proc = Bun.spawn(["bash", path.join(ACTIONS, "tag", "tag.sh")], {
+      cwd: poisonedDir,
+      env: h.actionEnv({ WPORG_ZIP_URL: zipUrl }),
+      stdout: "pipe",
+      stderr: "pipe",
+    });
+    const result = await h.finish(proc);
+    expect(result.code).toBe(0);
+    expect(fs.existsSync(marker)).toBe(false);
+  });
+
   test("unsupported runner", async () => {
     assertFailure(await runTag({ RUNNER_OS: "Windows" }), /unsupported runner/);
   });

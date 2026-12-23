@@ -249,6 +249,46 @@ describe("wporg-svn archive", () => {
     expect(fs.readdirSync(dest)).toEqual([]);
   });
 
+  test("rejects conflicting local-only Unicode Path extra field", () => {
+    const targetName = Buffer.from("plain.php", "utf8");
+    const unicodeField = Buffer.alloc(4 + 5 + Buffer.byteLength("other.php"));
+    unicodeField.writeUInt16LE(0x7075, 0);
+    unicodeField.writeUInt16LE(5 + Buffer.byteLength("other.php"), 2);
+    unicodeField.writeUInt8(1, 4);
+    unicodeField.writeUInt32LE(require("node:zlib").crc32(targetName) >>> 0, 5);
+    Buffer.from("other.php", "utf8").copy(unicodeField, 9);
+
+    writeZip(zipPath, { ...PLUGIN, "plain.php": { data: "<?php echo 1;", extra: unicodeField } });
+    const blob = Buffer.from(fs.readFileSync(zipPath));
+    // Clear the central directory extra field so ONLY the local header carries the conflicting 0x7075 field.
+    const cdStart = blob.lastIndexOf(Buffer.from("PK\x01\x02", "latin1"));
+    expect(cdStart).toBeGreaterThan(-1);
+    const cdNameLen = blob.readUInt16LE(cdStart + 28);
+    const cdExtraLen = blob.readUInt16LE(cdStart + 30);
+    expect(cdExtraLen).toBe(unicodeField.length);
+    const eocdPos = blob.lastIndexOf(Buffer.from("PK\x05\x06", "latin1"));
+    const cdSize = blob.readUInt32LE(eocdPos + 12);
+    const patched = Buffer.concat([
+      blob.subarray(0, cdStart + 46 + cdNameLen),
+      blob.subarray(cdStart + 46 + cdNameLen + cdExtraLen, eocdPos),
+      blob.subarray(eocdPos),
+    ]);
+    patched.writeUInt16LE(0, cdStart + 30);
+    patched.writeUInt32LE(cdSize - cdExtraLen, patched.length - 22 + 12);
+    fs.writeFileSync(zipPath, patched);
+    expect(() => extract(zipPath, dest)).toThrow(/two different names/);
+    expect(fs.readdirSync(dest)).toEqual([]);
+  });
+
+  test("rejects deflated entry whose uncompressed bytes exceed declared file size", () => {
+    writeZip(zipPath, { ...PLUGIN, "lying.txt": "A".repeat(4096) }, "deflated");
+    const blob = Buffer.from(fs.readFileSync(zipPath));
+    const cdStart = blob.lastIndexOf(Buffer.from("PK\x01\x02", "latin1"));
+    blob.writeUInt32LE(10, cdStart + 24);
+    fs.writeFileSync(zipPath, blob);
+    expect(() => extract(zipPath, dest)).toThrow(/malformed/);
+  });
+
   test("rejects exact duplicate entries", () => {
     const list: Array<[string, FileContent]> = [
       ...Object.entries(PLUGIN),

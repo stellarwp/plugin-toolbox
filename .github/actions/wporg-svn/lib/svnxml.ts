@@ -85,6 +85,13 @@ function isNameChar(ch: string): boolean {
 
 export function parseXml(input: string): XmlNode {
   const src = input.startsWith("\ufeff") ? input.slice(1) : input;
+  for (let i = 0; i < src.length; ) {
+    const code = src.codePointAt(i)!;
+    if (!isValidXmlChar(code)) {
+      throw new XmlParseError(`illegal XML character: U+${code.toString(16).toUpperCase()}`);
+    }
+    i += code > 0xffff ? 2 : 1;
+  }
   let pos = 0;
   const len = src.length;
 
@@ -319,6 +326,13 @@ export function runSvnXml(
 }
 
 if (import.meta.main) {
-  const xmlInput = await Bun.stdin.text();
+  let xmlInput: string;
+  try {
+    const raw = await Bun.stdin.bytes();
+    xmlInput = new TextDecoder("utf-8", { fatal: true }).decode(raw);
+  } catch {
+    process.stderr.write("error: unreadable svn XML\n");
+    process.exit(3);
+  }
   process.exit(runSvnXml(process.argv.slice(2), xmlInput));
 }

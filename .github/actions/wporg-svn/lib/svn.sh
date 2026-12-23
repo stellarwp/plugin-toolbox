@@ -79,6 +79,15 @@ trap on_exit EXIT
 trap 'exit 130' INT
 trap 'exit 143' TERM
 
+# Run a wporg-svn TypeScript helper without loading workspace .env or bunfig.toml.
+run_bun() {
+	if [ -n "$WORK" ] && [ -d "$WORK/svn-config" ]; then
+		(cd "$WORK/svn-config" && exec bun --no-env-file --config=/dev/null "$@")
+	else
+		(cd "$LIB_DIR" && exec bun --no-env-file --config=/dev/null "$@")
+	fi
+}
+
 # Usage: require_tools TOOL... (each script names everything it runs)
 require_tools() {
 	if [ -n "${RUNNER_OS:-}" ] && [ "$RUNNER_OS" != Linux ]; then
@@ -89,8 +98,8 @@ require_tools() {
 		command -v "$tool" >/dev/null 2>&1 ||
 			fail "missing required tool: $tool (on Ubuntu: sudo apt-get install -y subversion)"
 	done
-	bun --no-env-file -e 'const z = require("node:zlib"); process.exit(typeof z.crc32 === "function" ? 0 : 1)' >/dev/null 2>&1 ||
-		fail "Bun with node:zlib crc32 support (1.2 or newer) is required"
+	run_bun -e 'const z = require("node:zlib"); process.exit(typeof z.crc32 === "function" ? 0 : 1)' >/dev/null 2>&1 ||
+		fail "Bun 1.2 or newer (with --no-env-file and node:zlib crc32 support) is required"
 	case $(svn --version --quiet) in
 		1.[0-9].*) fail "Subversion 1.10 or newer is required for --password-from-stdin" ;;
 	esac
@@ -101,15 +110,6 @@ validate_slug() {
 	[[ ${WPORG_SLUG:-} =~ $pattern ]] ||
 		fail "plugin-slug must be lowercase letters and digits, with single hyphens between them"
 	SLUG=$WPORG_SLUG
-}
-
-# Run a wporg-svn TypeScript helper without loading workspace .env or bunfig.toml.
-run_bun() {
-	if [ -n "$WORK" ] && [ -d "$WORK/svn-config" ]; then
-		(cd "$WORK/svn-config" && exec bun --no-env-file "$@")
-	else
-		(cd "$LIB_DIR" && exec bun --no-env-file "$@")
-	fi
 }
 
 validate_version() {

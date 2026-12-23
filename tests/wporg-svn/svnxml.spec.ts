@@ -70,6 +70,7 @@ describe("wporg-svn svnxml", () => {
       "<lists><list><entry kind='file'><name>&amp</name></entry></list></lists>",
       "<lists><list><entry kind='file'><name>&toString;</name></entry></list></lists>",
       "<lists><list><entry kind='file'><name>&#0;</name></entry></list></lists>",
+      "<diff><paths>\0</paths></diff>",
     ]) {
       const res = execXml(["check-props"], bad);
       expect(res.code).toBe(3);
