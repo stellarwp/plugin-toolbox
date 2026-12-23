@@ -29,31 +29,50 @@ async function neverListed() {
 describe('changed-files', () => {
   describe('parseGroups', () => {
     it('parses JSON objects with array or string values', () => {
-      assert.deepEqual(parseGroups('{"php":["*.php"],"docs":"*.md\\nREADME.md"}'), {
-        php: ['*.php'],
-        docs: ['*.md', 'README.md'],
-      })
+      assert.deepEqual(
+        { ...parseGroups('{"php":["*.php"],"docs":"*.md\\nREADME.md"}') },
+        {
+          php: ['*.php'],
+          docs: ['*.md', 'README.md'],
+        },
+      )
     })
 
-    it('parses YAML mappings with list items, inline values, and comments', () => {
+    it('parses YAML mappings with indented or flush-left list items, inline values, and comments', () => {
       const yaml = `
 # comment
 views:
   - src/views/*
   - 'src/admin_views/*'
+flush:
+- *.txt
 scripts: "*.sh"
 empty: []
 `
-      assert.deepEqual(parseGroups(yaml), {
-        views: ['src/views/*', 'src/admin_views/*'],
-        scripts: ['*.sh'],
-        empty: [],
-      })
+      assert.deepEqual(
+        { ...parseGroups(yaml) },
+        {
+          views: ['src/views/*', 'src/admin_views/*'],
+          flush: ['*.txt'],
+          scripts: ['*.sh'],
+          empty: [],
+        },
+      )
+    })
+
+    it('treats __proto__ as a plain own group key without mutating Object.prototype', () => {
+      const fromJson = parseGroups('{"__proto__":["*.php"]}')
+      assert.equal(Object.getPrototypeOf(fromJson), null)
+      assert.deepEqual(fromJson['__proto__'], ['*.php'])
+
+      const fromYaml = parseGroups('__proto__:\n  - "*.php"\n')
+      assert.equal(Object.getPrototypeOf(fromYaml), null)
+      assert.deepEqual(fromYaml['__proto__'], ['*.php'])
     })
 
     it('returns an empty object when empty', () => {
-      assert.deepEqual(parseGroups(''), {})
-      assert.deepEqual(parseGroups(undefined), {})
+      assert.deepEqual({ ...parseGroups('') }, {})
+      assert.deepEqual({ ...parseGroups(undefined) }, {})
     })
   })
 
@@ -178,11 +197,15 @@ empty: []
       })
     })
 
-    it('never exempts .php files under .github/ or nested src/.github/ paths', async () => {
-      for (const file of ['.github/scripts/helper.php', 'src/.github/plugin.php']) {
+    it('never exempts .php files under .github/ or nested src/.github/ paths including newlines', async () => {
+      for (const file of [
+        '.github/scripts/helper.php',
+        'src/.github/plugin.php',
+        'tests/.github/acceptance\nX.php',
+      ]) {
         const result = await decide(
           pullRequest({
-            globs: ['*.php', '!.github/*', '!*/.github/*'],
+            globs: ['*.php', '!.github/*', '!*/.github/*', '!tests/*acceptance*'],
             listFiles: async () => [file],
           }),
         )

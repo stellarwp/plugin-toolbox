@@ -16,7 +16,7 @@ const FILES_API_LIMIT = 3000
 
 const DEFAULT_API_TIMEOUT_MS = 30_000
 
-const NEVER_EXCLUDED_GITHUB_PHP_RE = /(?:^|\/)\.github\/.*\.php$/i
+const NEVER_EXCLUDED_GITHUB_PHP_RE = /(?:^|\/)\.github\/.*\.php$/is
 
 /**
  * Parses a `groups` input string (JSON object or simple YAML mapping) into `{ name: string[] }`.
@@ -27,7 +27,7 @@ const NEVER_EXCLUDED_GITHUB_PHP_RE = /(?:^|\/)\.github\/.*\.php$/i
  */
 function parseGroups(raw) {
   if (!raw) {
-    return {}
+    return Object.create(null)
   }
 
   if (typeof raw === 'object' && !Array.isArray(raw)) {
@@ -36,18 +36,27 @@ function parseGroups(raw) {
 
   const trimmed = String(raw).trim()
   if (!trimmed) {
-    return {}
+    return Object.create(null)
   }
 
   if (trimmed.startsWith('{')) {
-    const parsed = JSON.parse(trimmed)
+    const parsed = JSON.parse(trimmed, (_key, value) => {
+      if (value && typeof value === 'object' && !Array.isArray(value)) {
+        const clean = Object.create(null)
+        for (const [k, v] of Object.entries(value)) {
+          clean[k] = v
+        }
+        return clean
+      }
+      return value
+    })
     if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
       throw new Error('groups JSON must be an object mapping group names to glob arrays')
     }
     return normalizeGroupsObject(parsed)
   }
 
-  const result = {}
+  const result = Object.create(null)
   let current = null
 
   for (const rawLine of trimmed.split(/\r?\n/)) {
@@ -56,7 +65,7 @@ function parseGroups(raw) {
       continue
     }
 
-    const itemMatch = /^\s+-\s+(.*)$/.exec(withoutComment)
+    const itemMatch = /^\s*-\s+(.*)$/.exec(withoutComment)
     if (itemMatch) {
       if (current === null) {
         throw new Error(`Unexpected list item before a group name: ${rawLine.trim()}`)
@@ -104,8 +113,9 @@ function stripYamlQuotes(value) {
 }
 
 function normalizeGroupsObject(obj) {
-  const out = {}
-  for (const [name, value] of Object.entries(obj)) {
+  const out = Object.create(null)
+  for (const name of Object.keys(obj)) {
+    const value = obj[name]
     if (Array.isArray(value)) {
       out[name] = value.map((v) => String(v).trim()).filter(Boolean)
     } else if (typeof value === 'string') {
@@ -153,7 +163,7 @@ function matchesCompiled(file, compiled) {
 }
 
 function allGroups(groupNames, value) {
-  const out = {}
+  const out = Object.create(null)
   for (const name of groupNames) {
     out[name] = value
   }
@@ -237,7 +247,7 @@ async function decide({ eventName, globs = [], groups = {}, changedCount = 0, ca
     }
   }
 
-  const groupResults = {}
+  const groupResults = Object.create(null)
   const matchedReasons = []
 
   if (hasGroups) {
@@ -285,12 +295,16 @@ async function decide({ eventName, globs = [], groups = {}, changedCount = 0, ca
   }
 }
 
-function withTimeout(promise, ms) {
+function withTimeout(fn, ms) {
+  const controller = new AbortController()
   let timer
   return Promise.race([
-    promise,
+    fn(controller.signal),
     new Promise((_, reject) => {
-      timer = setTimeout(() => reject(new Error(`timed out after ${ms}ms`)), ms)
+      timer = setTimeout(() => {
+        controller.abort()
+        reject(new Error(`timed out after ${ms}ms`))
+      }, ms)
       if (typeof timer.unref === 'function') {
         timer.unref()
       }
@@ -324,12 +338,14 @@ async function run({ github, core, env, opts = {} }) {
     caller,
     listFiles: async () => {
       const files = await withTimeout(
-        github.paginate(github.rest.pulls.listFiles, {
-          owner,
-          repo,
-          pull_number: Number(env.PR_NUMBER),
-          per_page: 100,
-        }),
+        (signal) =>
+          github.paginate(github.rest.pulls.listFiles, {
+            owner,
+            repo,
+            pull_number: Number(env.PR_NUMBER),
+            per_page: 100,
+            request: { signal },
+          }),
         timeoutMs,
       )
 

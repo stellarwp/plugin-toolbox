@@ -8,7 +8,7 @@ request come from the API.
 [`phpstan.yml`](../../workflows/phpstan.yml) uses it with the globs of the files PHPStan reads, and
 consolidated workflows like [`code-extra-validations.yml`](../../workflows/code-extra-validations.yml)
 and [`code-standards.yml`](../../workflows/code-standards.yml) pass named `groups` to decide which
-steps run in a single API call:
+steps run using a single paginated pull request file listing:
 
 ```yaml
 - name: Check for changes that matter
