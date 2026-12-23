@@ -41,6 +41,16 @@ on:
         required: false
         type: boolean
         default: true
+      dependency-cache-paths:
+        description: 'Directories cached between runs, one per line.'
+        required: false
+        type: string
+        default: vendor
+      post-install-command:
+        description: 'Optional bash run after `composer install` on cache miss.'
+        required: false
+        type: string
+        default: ''
       runs-on:
         description: 'Runner label, for example `ubuntu-latest`.'
         required: false
@@ -120,7 +130,7 @@ jobs:
         if: steps.changes.outputs.changed == 'true'
         uses: actions/cache/restore@v6
         with:
-          path: vendor
+          path: ${{ inputs.dependency-cache-paths }}
           key: v1-compat-vendor-${{ runner.os }}-php${{ inputs.php-version }}-${{ github.ref_name }}-${{ steps.deps-hash.outputs.hash }}
           restore-keys: |
             v1-compat-vendor-${{ runner.os }}-php${{ inputs.php-version }}-${{ github.ref_name }}-
@@ -130,50 +140,56 @@ jobs:
         id: install
         if: steps.changes.outputs.changed == 'true' && steps.deps-cache.outputs.cache-hit != 'true'
         env:
+          POST_INSTALL_COMMAND: ${{ inputs.post-install-command }}
           COMPOSER_AUTH: ${{ secrets.github-token != '' && format('{{"github-oauth":{{"github.com":"{0}"}}}}', secrets.github-token) || '' }}
-        run: composer install --no-dev --no-interaction --no-progress --optimize-autoloader
+        run: |
+          set -euo pipefail
+          composer install --no-dev --no-interaction --no-progress --optimize-autoloader
+          if [ -n "$POST_INSTALL_COMMAND" ]; then
+            bash -eo pipefail -c "$POST_INSTALL_COMMAND"
+          fi
 
       - name: Save production Composer dependencies
         if: steps.install.outcome == 'success' && !(env.HAS_GITHUB_TOKEN == 'true' && github.event.repository.private == false)
         uses: actions/cache/save@v6
         with:
-          path: vendor
+          path: ${{ inputs.dependency-cache-paths }}
           key: ${{ steps.deps-cache.outputs.cache-primary-key }}
 
-      - name: Locate global Composer home
-        id: global-composer
-        if: steps.changes.outputs.changed == 'true'
-        run: |
-          set -euo pipefail
-          home=$(composer global config home --absolute)
-          echo "home=$home" >> "$GITHUB_OUTPUT"
-
-      - name: Restore PHPCS and PHPCompatibility cache
+      - name: Restore isolated PHPCS and PHPCompatibility tools cache
         id: phpcompat-cache
         if: steps.changes.outputs.changed == 'true'
         uses: actions/cache/restore@v6
         with:
-          path: ${{ steps.global-composer.outputs.home }}
-          key: v1-phpcompat-${{ runner.os }}-php${{ inputs.php-version }}-${{ inputs.phpcompatibility-version }}
+          path: ${{ runner.temp }}/phpcompat-tools/vendor
+          key: v2-phpcompat-${{ runner.os }}-php${{ inputs.php-version }}-${{ inputs.phpcompatibility-version }}
 
-      - name: Install PHPCS and PHPCompatibility
+      - name: Install PHPCS and PHPCompatibility in an isolated directory
         id: install-phpcompat
         if: steps.changes.outputs.changed == 'true' && steps.phpcompat-cache.outputs.cache-hit != 'true'
         env:
           PHPCOMPAT_VERSION: ${{ inputs.phpcompatibility-version }}
+          TOOLS_DIR: ${{ runner.temp }}/phpcompat-tools
         run: |
           set -euo pipefail
-          composer global config --no-plugins allow-plugins.dealerdirect/phpcodesniffer-composer-installer true
-          composer global require --no-interaction --no-progress \
+          mkdir -p "$TOOLS_DIR"
+          cd "$TOOLS_DIR"
+          composer init --no-interaction --name=ci/phpcompat-tools --stability=dev
+          composer config --no-plugins allow-plugins.dealerdirect/phpcodesniffer-composer-installer true
+          composer require --no-interaction --no-progress \
             squizlabs/php_codesniffer \
             "phpcompatibility/php-compatibility:${PHPCOMPAT_VERSION}"
 
-      - name: Save PHPCS and PHPCompatibility cache
+      - name: Save isolated PHPCS and PHPCompatibility tools cache
         if: steps.install-phpcompat.outcome == 'success'
         uses: actions/cache/save@v6
         with:
-          path: ${{ steps.global-composer.outputs.home }}
+          path: ${{ runner.temp }}/phpcompat-tools/vendor
           key: ${{ steps.phpcompat-cache.outputs.cache-primary-key }}
+
+      - name: Expose isolated PHPCS binary on PATH
+        if: steps.changes.outputs.changed == 'true'
+        run: echo "${RUNNER_TEMP}/phpcompat-tools/vendor/bin" >> "$GITHUB_PATH"
 
       - name: Run PHP compatibility checks
         if: steps.changes.outputs.changed == 'true'
@@ -186,37 +202,10 @@ jobs:
           while IFS= read -r ver; do
             echo "::group::PHP Compatibility (PHP $ver)"
             cmd="${COMMAND_TEMPLATE//\{version\}/$ver}"
-            bash -eo pipefail -c "$cmd"
+            bash -eo pipefail -c "$cmd" </dev/null
             echo "::endgroup::"
           done <<< "$versions"
 
       - name: Check minimum PHP platform against composer.json
         if: steps.changes.outputs.changed == 'true' && inputs.check-min-php-platform
-        run: |
-          set -euo pipefail
-          php <<'PHP'
-          <?php
-          $composer = json_decode(file_get_contents('composer.json'), true);
-          $desired = $composer['require']['php'] ?? '';
-          if ($desired === '') {
-              fwrite(STDERR, "::error::composer.json has no require.php constraint.\n");
-              exit(1);
-          }
-          $platformFile = 'vendor/composer/platform_check.php';
-          if (!is_file($platformFile)) {
-              fwrite(STDERR, "::error::vendor/composer/platform_check.php was not generated.\n");
-              exit(1);
-          }
-          $platform = file_get_contents($platformFile);
-          if (!preg_match('/require a PHP version "([^"]+)"/i', $platform, $m)) {
-              fwrite(STDERR, "::error::Could not find minimum PHP version in vendor/composer/platform_check.php.\n");
-              exit(1);
-          }
-          $current = preg_replace('/\s+/', '', $m[1]);
-          $normalizedDesired = preg_replace('/\s+/', '', $desired);
-          if (strpos($current, $normalizedDesired) === false && strpos($normalizedDesired, $current) === false) {
-              fwrite(STDERR, "::error::The minimum PHP version in composer.json ($desired) does not match vendor/composer/platform_check.php ($current).\n");
-              exit(1);
-          }
-          echo "Minimum PHP platform matches: composer.json ($desired) vs platform_check.php ($current)\n";
-          PHP
+        uses: $/.github/actions/check-min-php-platform

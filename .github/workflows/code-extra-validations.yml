@@ -109,6 +109,8 @@ jobs:
           GROUPS_JSON: ${{ steps.changes.outputs.groups }}
           EVENT_NAME: ${{ github.event_name }}
           HEAD_REF: ${{ github.head_ref }}
+          BASE_REF: ${{ github.base_ref }}
+          CURRENT_REF: ${{ github.ref }}
           BASE_PREFIX: ${{ inputs.base-branch-prefix }}
           HAS_NO_CHANGELOG_LABEL: ${{ contains(github.event.pull_request.labels.*.name, inputs.no-changelog-label) }}
           VIEWS_CMD: ${{ inputs.views-command }}
@@ -123,8 +125,15 @@ jobs:
             jq -er --arg k "$1" '.[$k] == true' <<< "$GROUPS_JSON" >/dev/null 2>&1
           }
 
+          is_main_target=false
+          if { [ "$EVENT_NAME" = "pull_request" ] && [ "$BASE_REF" = "main" ]; } || \
+             { [ "$EVENT_NAME" != "pull_request" ] && [ "$CURRENT_REF" = "refs/heads/main" ]; }; then
+            is_main_target=true
+          fi
+
           is_base_pr=false
-          if [ "$EVENT_NAME" = "pull_request" ] && [ -n "$BASE_PREFIX" ] && [[ "$HEAD_REF" == "$BASE_PREFIX"* ]] && [ "$HAS_NO_CHANGELOG_LABEL" != "true" ]; then
+          if [ "$EVENT_NAME" = "pull_request" ] && [ "$BASE_REF" != "main" ] && [ -n "$BASE_PREFIX" ] && \
+             [[ "$HEAD_REF" == "$BASE_PREFIX"* ]] && [ "$HAS_NO_CHANGELOG_LABEL" != "true" ]; then
             is_base_pr=true
           fi
 
@@ -142,9 +151,11 @@ jobs:
 
           run_changelog_validation=false
           if [ -n "$CHANGELOG_VAL_CMD" ]; then
-            if [ "$EVENT_NAME" != "pull_request" ]; then
+            if [ "$is_main_target" = "true" ]; then
               run_changelog_validation=true
-            elif [ "$is_base_pr" = "true" ] && group_on changelog-files; then
+            elif [ "$EVENT_NAME" = "pull_request" ] && [ "$is_base_pr" = "true" ] && group_on changelog-files; then
+              run_changelog_validation=true
+            elif [ "$EVENT_NAME" != "pull_request" ]; then
               run_changelog_validation=true
             fi
           fi
@@ -167,6 +178,7 @@ jobs:
 
           {
             echo "run-any=$run_any"
+            echo "is-main-target=$is_main_target"
             echo "views=$run_views"
             echo "scripts=$run_scripts"
             echo "php-packages=$run_php_packages"
@@ -210,21 +222,26 @@ jobs:
       - name: Validate changelog
         if: steps.plan.outputs.changelog-validation == 'true'
         env:
+          EVENT_NAME: ${{ github.event_name }}
           BASE_REF: ${{ github.base_ref || 'main' }}
           CURRENT_REF: ${{ github.ref }}
+          IS_MAIN_TARGET: ${{ steps.plan.outputs.is-main-target }}
           CMD: ${{ inputs.changelog-validation-command }}
+          GH_TOKEN: ${{ github.token }}
+          SERVER_URL: ${{ github.server_url }}
         run: |
           set -euo pipefail
+          auth_header="AUTHORIZATION: basic $(printf 'x-access-token:%s' "$GH_TOKEN" | base64 -w0)"
           git remote set-branches origin "$BASE_REF"
-          git fetch origin --depth=1
+          git -c "http.${SERVER_URL}/.extraheader=${auth_header}" fetch origin --depth=1
 
-          if [ "$BASE_REF" = "main" ]; then
+          if [ "$IS_MAIN_TARGET" = "true" ]; then
             echo "Validating changelog for main branch..."
             if [ -n "$(ls -A changelog/ 2>/dev/null || true)" ]; then
               echo "::error::changelog/ directory should be empty when merging to main."
               exit 1
             fi
-            if [ "$CURRENT_REF" != "refs/heads/main" ]; then
+            if [ "$EVENT_NAME" = "pull_request" ] && [ "$CURRENT_REF" != "refs/heads/main" ]; then
               if ! git diff --name-only --diff-filter=ACMRTUXB "origin/$BASE_REF" | grep -Pq '^changelog\.txt$'; then
                 echo "::error::changelog.txt should have changes when merging to main."
                 exit 1
@@ -232,7 +249,7 @@ jobs:
             fi
             echo "Changelog validation passed for main branch."
           else
-            bash -eo pipefail -c "$CMD \"origin/$BASE_REF\""
+            bash -eo pipefail -c "$CMD \"\$1\"" -- "origin/$BASE_REF"
           fi
 
       - name: Validate new changelog entry
@@ -240,8 +257,11 @@ jobs:
         env:
           BASE_REF: ${{ github.base_ref || 'main' }}
           CMD: ${{ inputs.changelog-entry-command }}
+          GH_TOKEN: ${{ github.token }}
+          SERVER_URL: ${{ github.server_url }}
         run: |
           set -euo pipefail
+          auth_header="AUTHORIZATION: basic $(printf 'x-access-token:%s' "$GH_TOKEN" | base64 -w0)"
           git remote set-branches origin "$BASE_REF"
-          git fetch origin --depth=1
-          bash -eo pipefail -c "$CMD \"origin/$BASE_REF\""
+          git -c "http.${SERVER_URL}/.extraheader=${auth_header}" fetch origin
+          bash -eo pipefail -c "$CMD \"\$1\"" -- "origin/$BASE_REF"

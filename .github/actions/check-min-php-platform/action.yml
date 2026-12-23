@@ -1,0 +1,22 @@
+# Verifies that the minimum PHP version in composer.json matches vendor/composer/platform_check.php.
+name: Check minimum PHP platform
+description: Fails when composer.json require.php does not match the minimum PHP version in vendor/composer/platform_check.php
+
+inputs:
+  working-directory:
+    description: 'Directory containing composer.json and vendor/composer/platform_check.php.'
+    required: false
+    default: '.'
+
+runs:
+  using: 'composite'
+  steps:
+    - name: Verify minimum PHP platform
+      uses: actions/github-script@v9
+      env:
+        ACTION_PATH: ${{ github.action_path }}
+        INPUT_WORKING_DIRECTORY: ${{ inputs.working-directory }}
+      with:
+        script: |
+          const { run } = require(`${process.env.ACTION_PATH}/check.js`)
+          run({ core, env: process.env })

@@ -42,9 +42,14 @@ on:
         type: string
         default: |
           *.php
+          *composer.json
+          *composer.lock
+          *codeception*.yml*
+          *slic.json
           tests/*php*
           .github/*tests-php*
-          !tests/*acceptance*
+          !tests/acceptance/*
+          !tests/acceptancejs/*
       skip-draft-prefixes:
         description: 'Branch prefixes, one per line, whose draft pull requests skip PHP tests.'
         required: false
@@ -82,8 +87,27 @@ on:
         required: false
         type: string
         default: '--no-interaction --no-progress --prefer-dist'
+      dependency-cache-paths:
+        description: >-
+          Paths inside the target directory cached between runs, one per line (for example `vendor`,
+          `vendor-prefixed`, `tests/_support/_generated`). Each line is prefixed with `<target>/`.
+        required: false
+        type: string
+        default: vendor
+      dependency-cache-hash-files:
+        description: 'Git pathspecs inside the target directory hashed for the dependency cache key, one per line.'
+        required: false
+        type: string
+        default: |
+          composer.json
+          composer.lock
+      post-install-command:
+        description: 'Optional bash run inside the target directory after `composer install` on cache miss.'
+        required: false
+        type: string
+        default: ''
       pre-test-command:
-        description: 'Optional bash run inside the target directory after Composer install and before setup-slic.'
+        description: 'Optional bash run inside the target directory after dependency setup and before setup-slic.'
         required: false
         type: string
         default: ''
@@ -157,16 +181,6 @@ jobs:
           path: ${{ inputs.target }}
           persist-credentials: false
 
-      - name: Download plugin dependencies
-        if: steps.gate.outputs.run == 'true' && (inputs.plugins != '' || (matrix.bin.plugins != null && matrix.bin.plugins != ''))
-        uses: $/.github/actions/download-plugins
-        with:
-          plugins: |
-            ${{ inputs.plugins }}
-            ${{ matrix.bin.plugins || '' }}
-          destination: .
-          token: ${{ secrets.github-token }}
-
       - name: Set up host PHP and Composer
         if: steps.gate.outputs.run == 'true'
         uses: shivammathur/setup-php@v2
@@ -178,22 +192,45 @@ jobs:
           coverage: none
           tools: composer:v2
 
-      - name: Hash Composer files
+      - name: Download plugin dependencies
+        if: steps.gate.outputs.run == 'true' && (inputs.plugins != '' || (matrix.bin.plugins != null && matrix.bin.plugins != ''))
+        uses: $/.github/actions/download-plugins
+        with:
+          plugins: |
+            ${{ inputs.plugins }}
+            ${{ matrix.bin.plugins || '' }}
+          destination: .
+          token: ${{ secrets.github-token }}
+
+      - name: Hash Composer files and resolve cache paths
         id: deps-hash
         if: steps.gate.outputs.run == 'true'
         env:
           TARGET_DIR: ${{ inputs.target }}
+          HASH_FILES: ${{ inputs.dependency-cache-hash-files }}
+          CACHE_PATHS: ${{ inputs.dependency-cache-paths }}
         run: |
           set -euo pipefail
-          hash=$(git -C "$TARGET_DIR" ls-files -z -- composer.json composer.lock | sort -z | xargs -0 -r -I{} sha256sum "$TARGET_DIR/{}" | sha256sum | cut -d' ' -f1)
+          set -f
+          # shellcheck disable=SC2086
+          hash=$(git -C "$TARGET_DIR" ls-files -z -- $HASH_FILES | sort -z | xargs -0 -r -I{} sha256sum "$TARGET_DIR/{}" | sha256sum | cut -d' ' -f1)
           echo "hash=$hash" >> "$GITHUB_OUTPUT"
+          {
+            echo "paths<<EOF"
+            while IFS= read -r p; do
+              p="${p#"${p%%[![:space:]]*}"}"
+              p="${p%"${p##*[![:space:]]}"}"
+              [ -n "$p" ] && echo "${TARGET_DIR}/${p}"
+            done <<< "$CACHE_PATHS"
+            echo "EOF"
+          } >> "$GITHUB_OUTPUT"
 
       - name: Restore Composer dependencies
         id: deps-cache
         if: steps.gate.outputs.run == 'true'
         uses: actions/cache/restore@v6
         with:
-          path: ${{ inputs.target }}/vendor
+          path: ${{ steps.deps-hash.outputs.paths }}
           key: v1-phptests-vendor-${{ runner.os }}-php${{ matrix.php-version }}-${{ github.ref_name }}-${{ steps.deps-hash.outputs.hash }}
           restore-keys: |
             v1-phptests-vendor-${{ runner.os }}-php${{ matrix.php-version }}-${{ github.ref_name }}-
@@ -205,18 +242,22 @@ jobs:
         env:
           TARGET_DIR: ${{ inputs.target }}
           INSTALL_ARGS: ${{ inputs.composer-install-args }}
+          POST_INSTALL_COMMAND: ${{ inputs.post-install-command }}
           COMPOSER_AUTH: ${{ secrets.github-token != '' && format('{{"github-oauth":{{"github.com":"{0}"}}}}', secrets.github-token) || '' }}
         run: |
           set -euo pipefail
           cd "$TARGET_DIR"
           # shellcheck disable=SC2086
           composer install $INSTALL_ARGS
+          if [ -n "$POST_INSTALL_COMMAND" ]; then
+            bash -eo pipefail -c "$POST_INSTALL_COMMAND"
+          fi
 
       - name: Save Composer dependencies
         if: steps.install.outcome == 'success' && !(env.HAS_GITHUB_TOKEN == 'true' && github.event.repository.private == false)
         uses: actions/cache/save@v6
         with:
-          path: ${{ inputs.target }}/vendor
+          path: ${{ steps.deps-hash.outputs.paths }}
           key: ${{ steps.deps-cache.outputs.cache-primary-key }}
 
       - name: Run pre-test command
@@ -251,3 +292,7 @@ jobs:
           debug: ${{ inputs.debug && 'true' || 'false' }}
           fail-fast: ${{ inputs.fail-fast && 'true' || 'false' }}
           upload-output-on-failure: 'true'
+
+      - name: Clean up slic
+        if: always() && steps.gate.outputs.run == 'true'
+        uses: $/.github/actions/cleanup-slic

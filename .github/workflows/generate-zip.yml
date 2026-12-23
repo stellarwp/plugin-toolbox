@@ -1,8 +1,8 @@
 name: Generate Zip
 
-# Builds a QA or production plugin zip on manual dispatch or human PR approval, and marks any
-# existing PR zip comment as outdated on pull_request synchronize — with zero `set_vars` gate job
-# and bot approvals filtered out.
+# Builds a QA or production plugin zip on manual dispatch or human maintainer PR approval, and
+# marks any existing PR zip comment as outdated on pull_request synchronize — with zero `set_vars`
+# gate job and bot/external approvals filtered out.
 #
 # A reusable workflow. A plugin repository calls it from a thin workflow of its own; copy
 # templates/workflows/generate-zip.yml.
@@ -13,7 +13,7 @@ on:
   workflow_call:
     inputs:
       ref:
-        description: 'Git ref (branch, tag, or commit) to build on workflow_dispatch. Empty defaults to the PR head or current ref.'
+        description: 'Git ref (branch, tag, or commit) to build on workflow_dispatch. Empty defaults to the approved commit SHA or current ref.'
         required: false
         type: string
         default: ''
@@ -57,6 +57,11 @@ on:
         required: false
         type: string
         default: 'latest'
+      slack-webhook-url:
+        description: 'Optional HTTPS endpoint receiving POST notifications with `channel`, `thread`, `file`, `secret`, and `url`.'
+        required: false
+        type: string
+        default: ''
       slack-channel:
         description: 'Optional Slack channel ID to notify.'
         required: false
@@ -147,7 +152,9 @@ jobs:
         github.event_name == 'pull_request_review' &&
         github.event.action == 'submitted' &&
         github.event.review.state == 'approved' &&
-        github.event.review.user.type != 'Bot'
+        github.event.review.user.type != 'Bot' &&
+        contains(fromJSON('["OWNER","MEMBER","COLLABORATOR"]'), github.event.review.author_association) &&
+        github.event.pull_request.head.repo.full_name == github.repository
       )
     runs-on: ${{ inputs.runs-on }}
     timeout-minutes: 25
@@ -156,7 +163,7 @@ jobs:
       SLACK_CONFIGURED: ${{ secrets.slack-secret != '' }}
       NPM_AUTH_CONFIGURED: ${{ secrets.node-auth-token != '' }}
       PRODUCTION: ${{ github.event_name == 'workflow_dispatch' && inputs.production || 'no' }}
-      TARGET_REF: ${{ inputs.ref != '' && inputs.ref || (github.event.pull_request.head.ref != '' && github.event.pull_request.head.ref || github.ref) }}
+      TARGET_REF: ${{ github.event_name == 'pull_request_review' && (github.event.review.commit_id || github.event.pull_request.head.sha) || (inputs.ref != '' && inputs.ref || github.ref) }}
     permissions:
       contents: read
       pull-requests: write
@@ -165,7 +172,7 @@ jobs:
         uses: actions/checkout@v7
         with:
           ref: ${{ env.TARGET_REF }}
-          fetch-depth: ${{ env.PRODUCTION == 'yes' && 0 || 1 }}
+          fetch-depth: ${{ env.PRODUCTION == 'yes' && '0' || '1' }}
           persist-credentials: false
 
       - name: Check for .nvmrc
@@ -178,11 +185,16 @@ jobs:
         with:
           node-version-file: .nvmrc
 
-      - name: Authenticate npm against GitHub Packages
+      - name: Configure temporary npmrc for GitHub Packages
         if: env.NPM_AUTH_CONFIGURED == 'true'
-        env:
-          NODE_AUTH_TOKEN: ${{ secrets.node-auth-token }}
-        run: echo "//npm.pkg.github.com/:_authToken=${NODE_AUTH_TOKEN}" >> ~/.npmrc
+        run: |
+          set -euo pipefail
+          npmrc="${RUNNER_TEMP}/zip-auth.npmrc"
+          umask 077
+          cat <<'EOF' > "$npmrc"
+          //npm.pkg.github.com/:_authToken=${NODE_AUTH_TOKEN}
+          EOF
+          echo "NPM_CONFIG_USERCONFIG=${npmrc}" >> "$GITHUB_ENV"
 
       - name: Set up Bun
         uses: oven-sh/setup-bun@v2
@@ -249,8 +261,28 @@ jobs:
           fi
           aws s3 cp "$ZIP_PATH" "s3://${S3_BUCKET}/${ZIP_FILE}" --acl public-read "${endpoint_args[@]}"
 
-      - name: Post zip link on pull request
+      - name: Verify PR head has not moved past the built commit
+        id: head-check
         if: github.event.pull_request.number != '' && env.S3_CONFIGURED == 'true'
+        uses: actions/github-script@v9
+        env:
+          BUILT_SHA: ${{ env.TARGET_REF }}
+        with:
+          github-token: ${{ secrets.github-token || github.token }}
+          script: |
+            const { data: pr } = await github.rest.pulls.get({
+              owner: context.repo.owner,
+              repo: context.repo.repo,
+              pull_number: context.payload.pull_request.number,
+            })
+            const current = pr.head.sha === process.env.BUILT_SHA
+            if (!current) {
+              core.notice(`Skipping PR zip comment: head moved from ${process.env.BUILT_SHA} to ${pr.head.sha}.`)
+            }
+            core.setOutput('is-current', String(current))
+
+      - name: Post zip link on pull request
+        if: github.event.pull_request.number != '' && env.S3_CONFIGURED == 'true' && steps.head-check.outputs.is-current == 'true'
         uses: $/.github/actions/pr-comment
         with:
           operation: upsert
@@ -261,18 +293,23 @@ jobs:
             [![Download ${{ env.PRODUCTION == 'yes' && 'Final ' || '' }}ZIP](https://img.shields.io/badge/Download_${{ env.PRODUCTION == 'yes' && 'Final-' || '' }}ZIP-${{ env.PRODUCTION == 'yes' && 'success' || 'blue' }})](${{ inputs.download-url-base }}${{ steps.name.outputs.zip-name }}.zip)
 
       - name: Notify Slack
-        if: env.SLACK_CONFIGURED == 'true' && inputs.slack-channel != '' && inputs.slack-thread != ''
+        if: env.SLACK_CONFIGURED == 'true' && inputs.slack-webhook-url != '' && inputs.slack-channel != '' && inputs.slack-thread != ''
         continue-on-error: true
         env:
+          WEBHOOK_URL: ${{ inputs.slack-webhook-url }}
           CHANNEL: ${{ inputs.slack-channel }}
           THREAD: ${{ inputs.slack-thread }}
           FILE: ${{ steps.name.outputs.zip-name }}.zip
           SECRET: ${{ secrets.slack-secret }}
           RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
         run: |
-          curl -fsS -G https://utility.theeventscalendar.com/slack-message.php \
+          curl -fsS -X POST "$WEBHOOK_URL" \
             --data-urlencode "channel=$CHANNEL" \
             --data-urlencode "thread=$THREAD" \
             --data-urlencode "file=$FILE" \
             --data-urlencode "secret=$SECRET" \
             --data-urlencode "url=$RUN_URL"
+
+      - name: Clean up temporary npmrc
+        if: always() && env.NPM_AUTH_CONFIGURED == 'true'
+        run: rm -f "${RUNNER_TEMP}/zip-auth.npmrc"

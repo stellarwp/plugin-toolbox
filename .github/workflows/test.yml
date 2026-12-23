@@ -45,7 +45,7 @@ jobs:
         run: node --test
 
       - name: Run the Bun unit tests
-        run: bun test tests/actions/run-slic-suites
+        run: bun test tests/actions/run-slic-suites tests/workflows
 
   # The workflows and templates never run in this repository the way a plugin runs them, so a typo
   # in one would only show up in someone else's CI. actionlint also runs shellcheck on every run:

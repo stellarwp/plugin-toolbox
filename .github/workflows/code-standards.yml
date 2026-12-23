@@ -24,6 +24,16 @@ on:
         required: false
         type: string
         default: 'mbstring, intl, gd'
+      dependency-cache-paths:
+        description: 'Composer dependency directories cached between runs, one per line.'
+        required: false
+        type: string
+        default: vendor
+      post-install-command:
+        description: 'Optional bash run after `composer install` on cache miss.'
+        required: false
+        type: string
+        default: ''
       runs-on:
         description: 'Runner label for php-standards, for example `ubuntu-latest`.'
         required: false
@@ -204,7 +214,7 @@ jobs:
         if: steps.plan.outputs.needs-php == 'true'
         uses: actions/cache/restore@v6
         with:
-          path: vendor
+          path: ${{ inputs.dependency-cache-paths }}
           key: v1-cs-vendor-${{ runner.os }}-php${{ inputs.php-version }}-${{ github.ref_name }}-${{ steps.deps-hash.outputs.hash }}
           restore-keys: |
             v1-cs-vendor-${{ runner.os }}-php${{ inputs.php-version }}-${{ github.ref_name }}-
@@ -214,14 +224,20 @@ jobs:
         id: install
         if: steps.plan.outputs.needs-php == 'true' && steps.deps-cache.outputs.cache-hit != 'true'
         env:
+          POST_INSTALL_COMMAND: ${{ inputs.post-install-command }}
           COMPOSER_AUTH: ${{ secrets.github-token != '' && format('{{"github-oauth":{{"github.com":"{0}"}}}}', secrets.github-token) || '' }}
-        run: composer install --no-interaction --no-progress --prefer-dist
+        run: |
+          set -euo pipefail
+          composer install --no-interaction --no-progress --prefer-dist
+          if [ -n "$POST_INSTALL_COMMAND" ]; then
+            bash -eo pipefail -c "$POST_INSTALL_COMMAND"
+          fi
 
       - name: Save Composer dependencies
         if: steps.install.outcome == 'success' && !(env.HAS_GITHUB_TOKEN == 'true' && github.event.repository.private == false)
         uses: actions/cache/save@v6
         with:
-          path: vendor
+          path: ${{ inputs.dependency-cache-paths }}
           key: ${{ steps.deps-cache.outputs.cache-primary-key }}
 
       - name: Run PHPCS
@@ -231,12 +247,15 @@ jobs:
           BASE_REF: ${{ github.base_ref || 'main' }}
           FULL_CMD: ${{ inputs.phpcs-command }}
           CI_CMD: ${{ inputs.phpcs-ci-command }}
+          GH_TOKEN: ${{ github.token }}
+          SERVER_URL: ${{ github.server_url }}
         run: |
           set -euo pipefail
           if [ "$EVENT_NAME" = "pull_request" ] && [ -n "$CI_CMD" ]; then
+            auth_header="AUTHORIZATION: basic $(printf 'x-access-token:%s' "$GH_TOKEN" | base64 -w0)"
             git remote set-branches origin "$BASE_REF"
-            git fetch origin --depth=1
-            bash -eo pipefail -c "$CI_CMD \"origin/$BASE_REF\""
+            git -c "http.${SERVER_URL}/.extraheader=${auth_header}" fetch origin --depth=1
+            bash -eo pipefail -c "$CI_CMD \"\$1\"" -- "origin/$BASE_REF"
           else
             bash -eo pipefail -c "$FULL_CMD"
           fi
@@ -400,15 +419,24 @@ jobs:
           BASE_REF: ${{ github.base_ref || 'main' }}
           FULL_CMD: ${{ inputs.cspell-full-command }}
           CHANGED_CMD: ${{ inputs.cspell-changed-command }}
+          GH_TOKEN: ${{ github.token }}
+          SERVER_URL: ${{ github.server_url }}
         run: |
           set -euo pipefail
           if [ "$EVENT_NAME" = "pull_request" ] && [ -n "$CHANGED_CMD" ]; then
+            auth_header="AUTHORIZATION: basic $(printf 'x-access-token:%s' "$GH_TOKEN" | base64 -w0)"
             git remote set-branches origin "$BASE_REF"
-            git fetch origin --depth=1
-            mapfile -t changed_files < <(git diff --name-only --diff-filter=ACMRTUXB "origin/$BASE_REF")
+            git -c "http.${SERVER_URL}/.extraheader=${auth_header}" fetch origin --depth=1
+            diff_file=$(mktemp)
+            trap 'rm -f "$diff_file"' EXIT
+            git diff -z --name-only --diff-filter=ACMRTUXB "origin/$BASE_REF" > "$diff_file"
+            mapfile -d '' -t changed_files < "$diff_file"
             if [ "${#changed_files[@]}" -gt 0 ]; then
-              # shellcheck disable=SC2086
-              $CHANGED_CMD "${changed_files[@]}"
+              safe_files=()
+              for f in "${changed_files[@]}"; do
+                safe_files+=("${f/#-/./-}")
+              done
+              bash -eo pipefail -c "$CHANGED_CMD \"\$@\"" -- "${safe_files[@]}"
             fi
           else
             bash -eo pipefail -c "$FULL_CMD"
@@ -432,11 +460,14 @@ jobs:
           BASE_REF: ${{ github.base_ref || 'main' }}
           INSTALL_CMD: ${{ inputs.frontend-install-command }}
           LINT_CMD: ${{ inputs.frontend-lint-command }}
+          GH_TOKEN: ${{ github.token }}
+          SERVER_URL: ${{ github.server_url }}
         run: |
           set -euo pipefail
           if [ -n "$INSTALL_CMD" ]; then
             bash -eo pipefail -c "$INSTALL_CMD"
           fi
+          auth_header="AUTHORIZATION: basic $(printf 'x-access-token:%s' "$GH_TOKEN" | base64 -w0)"
           git remote set-branches origin "$BASE_REF"
-          git fetch origin --depth=1
+          git -c "http.${SERVER_URL}/.extraheader=${auth_header}" fetch origin --depth=1
           bash -eo pipefail -c "$LINT_CMD"

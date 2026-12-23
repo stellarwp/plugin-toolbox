@@ -61,6 +61,10 @@ on:
 permissions:
   contents: read
 
+concurrency:
+  group: generate-zip-${{ github.event.pull_request.number || github.run_id }}
+  cancel-in-progress: false
+
 jobs:
   generate-zip:
     permissions:
