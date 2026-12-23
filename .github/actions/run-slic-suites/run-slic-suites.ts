@@ -218,22 +218,21 @@ export function resolveSafeOutputDir(
   const base = path.basename(candidate);
   const isDedicatedName = /^(_output|output|test-output|tests-output|codeception-output)$/i.test(base);
 
-  if (isSubpath(realRunnerTemp, candidate)) {
-    assertNoSymlinkBetween(realRunnerTemp, candidate, "output-path");
-    return { dir: candidate, root: realRunnerTemp };
-  }
-
-  if (!isDedicatedName) {
-    throw new Error(
-      `Refusing to clear non-output directory '${candidate}': output-path inside a workspace must target a dedicated output directory (for example tests/_output).`,
-    );
-  }
-
   for (const root of [realProject, realWorkspace].filter((r): r is string => Boolean(r))) {
     if (isSubpath(root, candidate)) {
+      if (!isDedicatedName) {
+        throw new Error(
+          `Refusing to clear non-output directory '${candidate}': output-path inside a workspace must target a dedicated output directory (for example tests/_output).`,
+        );
+      }
       assertNoSymlinkBetween(root, candidate, "output-path");
       return { dir: candidate, root };
     }
+  }
+
+  if (isSubpath(realRunnerTemp, candidate)) {
+    assertNoSymlinkBetween(realRunnerTemp, candidate, "output-path");
+    return { dir: candidate, root: realRunnerTemp };
   }
 
   throw new Error(`Refusing to clear output-path outside workspace, project, or RUNNER_TEMP: ${candidate}`);
@@ -507,7 +506,22 @@ export function runBatch(
 
   const isolate = suites.length > 1;
   let muBackupDir: string | null = null;
-  let snapshotCreated = false;
+  let dbBackupDir: string | null = null;
+  let privateSnapshotPath: string | null = null;
+
+  const removeWpSnapshot = () => {
+    try {
+      assertNoSymlinkBetween(wpDir, wpContentDir, "wp-content");
+      const snapStat = fs.lstatSync(snapshotHostPath);
+      if (snapStat.isFile() && !snapStat.isSymbolicLink()) {
+        fs.unlinkSync(snapshotHostPath);
+      }
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException)?.code !== "ENOENT") {
+        writeLog(`::warning::Could not remove temporary DB snapshot: ${(error as Error).message}\n`);
+      }
+    }
+  };
 
   const results: SuiteResult[] = [];
   const failedSuites: string[] = [];
@@ -520,9 +534,21 @@ export function runBatch(
     if (isolate) {
       assertNoSymlinkBetween(wpDir, wpContentDir, "wp-content");
       const expRes = runCommand([slicBin, "wp", "db", "export", snapshotContainerPath], env, writeLog);
-      snapshotCreated = true;
       if (expRes.exitCode !== 0) {
+        removeWpSnapshot();
         throw new Error(`Failed to export baseline WordPress DB snapshot (exit ${expRes.exitCode}).`);
+      }
+
+      try {
+        const expStat = assertNotSymlink(snapshotHostPath, "exported DB snapshot");
+        if (!expStat.isFile() || expStat.size === 0) {
+          throw new Error(`Exported baseline WordPress DB snapshot is missing or empty: ${snapshotHostPath}`);
+        }
+        dbBackupDir = fs.mkdtempSync(path.join(runnerTemp, "slic-db-snapshot-"));
+        privateSnapshotPath = path.join(dbBackupDir, "baseline.sql");
+        fs.copyFileSync(snapshotHostPath, privateSnapshotPath);
+      } finally {
+        removeWpSnapshot();
       }
 
       if (!fs.existsSync(muPluginsDir)) {
@@ -548,14 +574,27 @@ export function runBatch(
 
       try {
         if (isolate && i > 0) {
-          assertNoSymlinkBetween(wpDir, wpContentDir, "wp-content");
-          const resetRes = runCommand([slicBin, "wp", "db", "reset", "--yes"], env, writeLog);
-          if (resetRes.exitCode !== 0) {
-            throw new Error(`Failed to reset WordPress DB before suite '${suite}' (exit ${resetRes.exitCode}).`);
+          if (!privateSnapshotPath) {
+            throw new Error(`Private baseline DB snapshot path is missing before suite '${suite}'.`);
           }
-          const importRes = runCommand([slicBin, "wp", "db", "import", snapshotContainerPath], env, writeLog);
-          if (importRes.exitCode !== 0) {
-            throw new Error(`Failed to import baseline DB snapshot before suite '${suite}' (exit ${importRes.exitCode}).`);
+          const backupStat = assertNotSymlink(privateSnapshotPath, "private baseline DB snapshot");
+          if (!backupStat.isFile() || backupStat.size === 0) {
+            throw new Error(`Private baseline DB snapshot is missing or empty before suite '${suite}'.`);
+          }
+
+          assertNoSymlinkBetween(wpDir, wpContentDir, "wp-content");
+          try {
+            fs.copyFileSync(privateSnapshotPath, snapshotHostPath);
+            const resetRes = runCommand([slicBin, "wp", "db", "reset", "--yes"], env, writeLog);
+            if (resetRes.exitCode !== 0) {
+              throw new Error(`Failed to reset WordPress DB before suite '${suite}' (exit ${resetRes.exitCode}).`);
+            }
+            const importRes = runCommand([slicBin, "wp", "db", "import", snapshotContainerPath], env, writeLog);
+            if (importRes.exitCode !== 0) {
+              throw new Error(`Failed to import baseline DB snapshot before suite '${suite}' (exit ${importRes.exitCode}).`);
+            }
+          } finally {
+            removeWpSnapshot();
           }
 
           if (!fs.existsSync(muPluginsDir)) {
@@ -598,10 +637,20 @@ export function runBatch(
           if (firstFailureCode === 0) firstFailureCode = res.exitCode;
           results.push({ suite, status: "FAIL", durationMs, exitCode: res.exitCode });
           recorded = true;
+          if (failFast) {
+            stopped = true;
+          }
+          writeLog(`::error::Codeception suite '${suite}' failed with exit code ${res.exitCode}.\n`);
 
           const suiteFailDir = path.join(failureDir, suite);
-          fs.mkdirSync(suiteFailDir, { recursive: true });
-          fs.writeFileSync(path.join(suiteFailDir, "output.log"), res.output, "utf8");
+          try {
+            fs.mkdirSync(suiteFailDir, { recursive: true });
+            fs.writeFileSync(path.join(suiteFailDir, "output.log"), res.output, "utf8");
+          } catch (logError) {
+            writeLog(
+              `::warning::Failed to persist failure log for '${suite}': ${(logError as Error).message}\n`,
+            );
+          }
           try {
             assertNoSymlinkBetween(outputTarget.root, outputDir, "output-path");
             if (fs.existsSync(outputDir)) {
@@ -612,11 +661,6 @@ export function runBatch(
               `::warning::Failed to copy failure _output for '${suite}': ${(copyError as Error).message}\n`,
             );
           }
-
-          writeLog(`::error::Codeception suite '${suite}' failed with exit code ${res.exitCode}.\n`);
-          if (failFast) {
-            stopped = true;
-          }
         }
       } catch (error) {
         if (!recorded) {
@@ -625,13 +669,19 @@ export function runBatch(
           failedSuites.push(suite);
           if (firstFailureCode === 0) firstFailureCode = 1;
           results.push({ suite, status: "FAIL", durationMs, exitCode: 1 });
-
-          const suiteFailDir = path.join(failureDir, suite);
-          fs.mkdirSync(suiteFailDir, { recursive: true });
-          fs.writeFileSync(path.join(suiteFailDir, "output.log"), `${message}\n`, "utf8");
-          writeLog(`::error::Suite '${suite}' aborted: ${message}\n`);
           if (failFast) {
             stopped = true;
+          }
+          writeLog(`::error::Suite '${suite}' aborted: ${message}\n`);
+
+          const suiteFailDir = path.join(failureDir, suite);
+          try {
+            fs.mkdirSync(suiteFailDir, { recursive: true });
+            fs.writeFileSync(path.join(suiteFailDir, "output.log"), `${message}\n`, "utf8");
+          } catch (logError) {
+            writeLog(
+              `::warning::Failed to persist abort log for '${suite}': ${(logError as Error).message}\n`,
+            );
           }
         }
       } finally {
@@ -642,18 +692,11 @@ export function runBatch(
     if (muBackupDir) {
       fs.rmSync(muBackupDir, { recursive: true, force: true });
     }
-    if (isolate && snapshotCreated) {
-      try {
-        assertNoSymlinkBetween(wpDir, wpContentDir, "wp-content");
-        const snapStat = fs.lstatSync(snapshotHostPath);
-        if (snapStat.isFile() && !snapStat.isSymbolicLink()) {
-          fs.unlinkSync(snapshotHostPath);
-        }
-      } catch (error) {
-        if ((error as NodeJS.ErrnoException)?.code !== "ENOENT") {
-          writeLog(`::warning::Could not remove temporary DB snapshot: ${(error as Error).message}\n`);
-        }
-      }
+    if (dbBackupDir) {
+      fs.rmSync(dbBackupDir, { recursive: true, force: true });
+    }
+    if (isolate) {
+      removeWpSnapshot();
     }
 
     if (results.length > 0) {

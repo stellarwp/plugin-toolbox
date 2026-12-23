@@ -121,6 +121,13 @@ case "$cmd" in
       snap_name=$(basename "$3")
       echo "-- sql dump" > "${wpContent}/$snap_name"
     fi
+    if [ "\${1:-}" = "db" ] && [ "\${2:-}" = "import" ]; then
+      snap_name=$(basename "$3")
+      if [ ! -s "${wpContent}/$snap_name" ]; then
+        echo "missing sql dump" >&2
+        exit 8
+      fi
+    fi
     if [ "\${1:-}" = "db" ] && [ "\${2:-}" = "reset" ] && [ -n "\${FAIL_DB_RESET:-}" ]; then
       echo "db reset boom" >&2
       exit 7
@@ -143,6 +150,9 @@ case "$cmd" in
     if [ "$suite" = "integration" ]; then
       echo "<?php // dirty" > "${muPlugins}/dirty-from-integration.php"
       echo "<?php // modified" > "${muPlugins}/baseline-mu.php"
+      if [ -n "\${WIPE_WP_CONTENT_SQL:-}" ]; then
+        rm -f "${wpContent}"/*.sql
+      fi
     fi
     if [ "$suite" = "wpunit" ]; then
       if [ -f "${muPlugins}/dirty-from-integration.php" ]; then
@@ -159,6 +169,9 @@ case "$cmd" in
       echo "debug screenshot" > "${outputDir}/fail.txt"
       if [ -n "\${SYMLINK_IN_OUTPUT:-}" ]; then
         ln -s /etc/hosts "${outputDir}/sneaky-link"
+      fi
+      if [ -n "\${LOCK_FAILURE_DIR:-}" ]; then
+        chmod 555 "${runnerTemp}"/slic-batch/*/failures
       fi
       exit 2
     fi
@@ -334,6 +347,50 @@ esac
     expect(() => resolveSafeOutputDir(path.join(linkDir, "_output"), projectDir, tmp, runnerTemp)).toThrow(/symlinked/);
     expect(fs.existsSync(keepFile)).toBe(true);
     expect(fs.existsSync(formatterFile)).toBe(true);
+  });
+
+  test("enforces dedicated output-dir check even when workspace lives inside RUNNER_TEMP (overlapping roots)", () => {
+    const srcDir = path.join(projectDir, "src");
+    fs.mkdirSync(srcDir, { recursive: true });
+    const appFile = path.join(srcDir, "app.php");
+    fs.writeFileSync(appFile, "<?php // keep me\n");
+
+    // tmp is an ancestor of projectDir, simulating RUNNER_TEMP unset (falling back to /tmp)
+    expect(() => resolveSafeOutputDir(srcDir, projectDir, tmp, tmp)).toThrow(/non-output directory/);
+    expect(() => runQuiet({ RUNNER_TEMP: tmp, INPUT_OUTPUT_PATH: srcDir })).toThrow(/non-output directory/);
+    expect(fs.existsSync(appFile)).toBe(true);
+  });
+
+  test("preserves baseline DB snapshot outside wp-content even if a suite deletes wp-content/*.sql", () => {
+    const { result: res } = runQuiet({ WIPE_WP_CONTENT_SQL: "1" });
+    expect(res.exitCode).toBe(0);
+    expect(res.results.map((r) => r.status)).toEqual(["PASS", "PASS", "PASS"]);
+    expect(fs.readdirSync(wpContent).filter((f) => f.endsWith(".sql"))).toEqual([]);
+  });
+
+  test("fail-fast still skips remaining suites when failure artifact directory cannot be written", () => {
+    try {
+      const { result: res, logs } = runQuiet({
+        FAIL_SUITE: "integration",
+        INPUT_FAIL_FAST: "true",
+        LOCK_FAILURE_DIR: "1",
+      });
+      expect(res.exitCode).toBe(2);
+      expect(logs).toContain("Failed to persist failure log for 'integration'");
+      expect(res.results.map((r) => [r.suite, r.status])).toEqual([
+        ["integration", "FAIL"],
+        ["wpunit", "SKIPPED"],
+        ["snapshot", "SKIPPED"],
+      ]);
+    } finally {
+      const batchParent = path.join(runnerTemp, "slic-batch");
+      if (fs.existsSync(batchParent)) {
+        for (const id of fs.readdirSync(batchParent)) {
+          const fdir = path.join(batchParent, id, "failures");
+          if (fs.existsSync(fdir)) fs.chmodSync(fdir, 0o755);
+        }
+      }
+    }
   });
 
   test("suite named failures does not collide with failureDir", () => {
