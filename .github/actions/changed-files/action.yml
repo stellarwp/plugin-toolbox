@@ -19,8 +19,8 @@ inputs:
   groups:
     description: >-
       Named glob groups as JSON or simple YAML mapping (`name:` followed by `- glob` lines). All
-      groups are evaluated in a single GitHub API call and returned as a JSON object in the `groups`
-      output (`{"group": true|false}`). `changed` is `true` when any group matches.
+      groups are evaluated from one shared paginated PR file listing and returned as a JSON object
+      in the `groups` output (`{"group": true|false}`). `changed` is `true` when any group matches.
     required: false
     default: ''
   token:

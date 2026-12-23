@@ -8,16 +8,19 @@
 const fs = require('node:fs')
 const path = require('node:path')
 
-function parseTriplet(raw) {
+function parseVersionToken(raw) {
   const cleaned = String(raw).trim().replace(/^v/i, '')
-  const match = /^(\d+)(?:\.(\d+|\*))?(?:\.(\d+|\*))?(?:[-+].*)?$/.exec(cleaned)
+  const match = /^(\d+)(?:\.(\d+|[*xX]))?(?:\.(\d+|[*xX]))?(?:[-+].*)?$/.exec(cleaned)
   if (!match) {
     return null
   }
   const major = Number.parseInt(match[1], 10)
-  const minor = match[2] === undefined || match[2] === '*' ? 0 : Number.parseInt(match[2], 10)
-  const patch = match[3] === undefined || match[3] === '*' ? 0 : Number.parseInt(match[3], 10)
-  return [major, minor, patch]
+  const hasMinor = match[2] !== undefined && !/^[*xX]$/.test(match[2])
+  const hasPatch = match[3] !== undefined && !/^[*xX]$/.test(match[3])
+  const minor = hasMinor ? Number.parseInt(match[2], 10) : 0
+  const patch = hasPatch ? Number.parseInt(match[3], 10) : 0
+  const precision = hasPatch ? 3 : hasMinor ? 2 : 1
+  return { triplet: [major, minor, patch], precision }
 }
 
 function compareTriplet(a, b) {
@@ -33,7 +36,7 @@ function formatTriplet(t) {
 
 /**
  * Extracts the normalized lower-bound PHP version (`major.minor.patch`) from a Composer version
- * constraint such as `>=7.4`, `^7.4 || ^8.0`, `~7.4.2`, `7.4.*`, or `>=7.4 <8.4`.
+ * constraint such as `>=7.4`, `^7.4 || ^8.0`, `~7.4.2`, `7.4.*`, `>7.4`, or `>=7.4 !=7.4.0`.
  *
  * @param {string} constraint
  * @returns {string}
@@ -50,9 +53,11 @@ function minimumFromConstraint(constraint) {
   for (const branch of orBranches) {
     const hyphenMatch = /^([^\s]+)\s+-\s+([^\s]+)$/.exec(branch)
     let branchLower = null
+    const exclusions = []
 
     if (hyphenMatch) {
-      branchLower = parseTriplet(hyphenMatch[1])
+      const parsed = parseVersionToken(hyphenMatch[1])
+      branchLower = parsed ? parsed.triplet : null
     } else {
       const normalized = branch
         .replace(/([<>]=?|!=|[~^=])\s+/g, '$1')
@@ -60,15 +65,29 @@ function minimumFromConstraint(constraint) {
         .filter(Boolean)
 
       for (const token of normalized) {
-        if (token.startsWith('<') || token.startsWith('!=')) {
+        if (token.startsWith('<')) {
+          continue
+        }
+        if (token.startsWith('!=')) {
+          const excluded = parseVersionToken(token.slice(2))
+          if (!excluded) {
+            throw new Error(`Unsupported PHP exclusion token '${token}' in '${constraint}'.`)
+          }
+          exclusions.push(excluded)
           continue
         }
         if (token.startsWith('>') && !token.startsWith('>=')) {
-          const base = parseTriplet(token.slice(1))
-          if (!base) {
+          const parsed = parseVersionToken(token.slice(1))
+          if (!parsed) {
             throw new Error(`Unsupported PHP constraint token '${token}' in '${constraint}'.`)
           }
-          const bumped = [base[0], base[1], base[2] + 1]
+          const [maj, min, pat] = parsed.triplet
+          const bumped =
+            parsed.precision === 1
+              ? [maj + 1, 0, 0]
+              : parsed.precision === 2
+                ? [maj, min + 1, 0]
+                : [maj, min, pat + 1]
           if (!branchLower || compareTriplet(bumped, branchLower) > 0) {
             branchLower = bumped
           }
@@ -76,12 +95,12 @@ function minimumFromConstraint(constraint) {
         }
 
         const stripped = token.replace(/^(>=|==|=|\^|~)/, '')
-        const triplet = parseTriplet(stripped)
-        if (!triplet) {
+        const parsed = parseVersionToken(stripped)
+        if (!parsed) {
           throw new Error(`Unsupported PHP constraint token '${token}' in '${constraint}'.`)
         }
-        if (!branchLower || compareTriplet(triplet, branchLower) > 0) {
-          branchLower = triplet
+        if (!branchLower || compareTriplet(parsed.triplet, branchLower) > 0) {
+          branchLower = parsed.triplet
         }
       }
     }
@@ -89,8 +108,27 @@ function minimumFromConstraint(constraint) {
     if (!branchLower) {
       throw new Error(`Could not determine minimum PHP version from constraint '${constraint}'.`)
     }
-    if (!overallMin || compareTriplet(branchLower, overallMin) < 0) {
-      overallMin = branchLower
+
+    let adjusted = [...branchLower]
+    let changed = true
+    while (changed) {
+      changed = false
+      for (const ex of exclusions) {
+        if (ex.precision === 3 && compareTriplet(adjusted, ex.triplet) === 0) {
+          adjusted = [adjusted[0], adjusted[1], adjusted[2] + 1]
+          changed = true
+        } else if (ex.precision === 2 && adjusted[0] === ex.triplet[0] && adjusted[1] === ex.triplet[1]) {
+          adjusted = [adjusted[0], adjusted[1] + 1, 0]
+          changed = true
+        } else if (ex.precision === 1 && adjusted[0] === ex.triplet[0]) {
+          adjusted = [adjusted[0] + 1, 0, 0]
+          changed = true
+        }
+      }
+    }
+
+    if (!overallMin || compareTriplet(adjusted, overallMin) < 0) {
+      overallMin = adjusted
     }
   }
 
@@ -104,13 +142,16 @@ function minimumFromConstraint(constraint) {
  * @returns {string}
  */
 function minimumFromPlatformCheck(source) {
-  const idMatch = /PHP_VERSION_ID\s*>=\s*(\d+)/.exec(source)
-  if (idMatch) {
-    const id = Number.parseInt(idMatch[1], 10)
-    const major = Math.floor(id / 10000)
-    const minor = Math.floor((id % 10000) / 100)
-    const patch = id % 100
-    return `${major}.${minor}.${patch}`
+  let lowest = null
+  for (const match of source.matchAll(/PHP_VERSION_ID\s*>=\s*(\d+)/g)) {
+    const id = Number.parseInt(match[1], 10)
+    const triplet = [Math.floor(id / 10000), Math.floor((id % 10000) / 100), id % 100]
+    if (!lowest || compareTriplet(triplet, lowest) < 0) {
+      lowest = triplet
+    }
+  }
+  if (lowest) {
+    return formatTriplet(lowest)
   }
 
   const msgMatch = /require a PHP version\s+"([^"]+)"/i.exec(source)

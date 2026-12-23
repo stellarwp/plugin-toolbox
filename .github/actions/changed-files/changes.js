@@ -77,7 +77,7 @@ function parseGroups(raw) {
       continue
     }
 
-    const keyMatch = /^([A-Za-z0-9_.-]+)\s*:\s*(.*)$/.exec(withoutComment)
+    const keyMatch = /^\s*([A-Za-z0-9_.-]+)\s*:\s*(.*)$/.exec(withoutComment)
     if (!keyMatch) {
       throw new Error(`Invalid groups line: ${rawLine.trim()}`)
     }
@@ -305,9 +305,6 @@ function withTimeout(fn, ms) {
         controller.abort()
         reject(new Error(`timed out after ${ms}ms`))
       }, ms)
-      if (typeof timer.unref === 'function') {
-        timer.unref()
-      }
     }),
   ]).finally(() => clearTimeout(timer))
 }

@@ -24,10 +24,17 @@ describe('check-min-php-platform', () => {
       assert.equal(minimumFromConstraint('^8.0 || ^7.4'), '7.4.0')
       assert.equal(minimumFromConstraint('~7.4.2'), '7.4.2')
       assert.equal(minimumFromConstraint('7.4.*'), '7.4.0')
+      assert.equal(minimumFromConstraint('7.4.x'), '7.4.0')
+      assert.equal(minimumFromConstraint('7.4.X'), '7.4.0')
       assert.equal(minimumFromConstraint('>=7.4 <8.4'), '7.4.0')
       assert.equal(minimumFromConstraint('>=7'), '7.0.0')
       assert.equal(minimumFromConstraint('8.1 - 8.3'), '8.1.0')
+      assert.equal(minimumFromConstraint('>7'), '8.0.0')
+      assert.equal(minimumFromConstraint('>7.4'), '7.5.0')
       assert.equal(minimumFromConstraint('>7.4.0'), '7.4.1')
+      assert.equal(minimumFromConstraint('>=7.4 !=7.4.0'), '7.4.1')
+      assert.equal(minimumFromConstraint('>=7.4 !=7.4.0 !=7.4.1'), '7.4.2')
+      assert.equal(minimumFromConstraint('>=7.4 !=7.4'), '7.5.0')
     })
 
     it('rejects empty constraints', () => {
@@ -36,10 +43,14 @@ describe('check-min-php-platform', () => {
   })
 
   describe('minimumFromPlatformCheck', () => {
-    it('decodes PHP_VERSION_ID checks accurately', () => {
+    it('decodes PHP_VERSION_ID checks accurately and returns the lowest across OR checks', () => {
       assert.equal(minimumFromPlatformCheck('if (!(PHP_VERSION_ID >= 70400)) {'), '7.4.0')
       assert.equal(minimumFromPlatformCheck('if (!(PHP_VERSION_ID >= 70433)) {'), '7.4.33')
       assert.equal(minimumFromPlatformCheck('if (!(PHP_VERSION_ID >= 80200)) {'), '8.2.0')
+      assert.equal(
+        minimumFromPlatformCheck('if (!(PHP_VERSION_ID >= 80100 || PHP_VERSION_ID >= 70400)) {'),
+        '7.4.0',
+      )
     })
   })
 
