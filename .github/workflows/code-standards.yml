@@ -147,8 +147,10 @@ jobs:
         id: plan
         if: steps.draft.outputs.skip != 'true'
         env:
+          EVENT_NAME: ${{ github.event_name }}
           GROUPS_JSON: ${{ steps.changes.outputs.groups }}
           PHPCS_CMD: ${{ inputs.phpcs-command }}
+          PHPCS_CI_CMD: ${{ inputs.phpcs-ci-command }}
           SECURITY_CMD: ${{ inputs.security-check-command }}
           LABELS_CMD: ${{ inputs.hardcoded-labels-command }}
         run: |
@@ -184,18 +186,25 @@ jobs:
             needs_php=true
           fi
 
+          fetch_depth=1
+          if [ "$EVENT_NAME" = "pull_request" ] && [ "$run_phpcs" = "true" ] && [ -n "$PHPCS_CI_CMD" ]; then
+            fetch_depth=0
+          fi
+
           {
             echo "run-any=$run_any"
             echo "needs-php=$needs_php"
             echo "phpcs=$run_phpcs"
             echo "security=$run_security"
             echo "labels=$run_labels"
+            echo "fetch-depth=$fetch_depth"
           } >> "$GITHUB_OUTPUT"
 
       - name: Check out the repository
         if: steps.plan.outputs.run-any == 'true'
         uses: actions/checkout@v7
         with:
+          fetch-depth: ${{ steps.plan.outputs.fetch-depth }}
           persist-credentials: false
 
       - name: Set up PHP
@@ -272,7 +281,7 @@ jobs:
             echo "::add-mask::${auth_b64}"
             echo "::add-mask::${auth_header}"
             git remote set-branches origin "$BASE_REF"
-            git -c "http.${SERVER_URL}/.extraheader=${auth_header}" fetch origin --depth=1
+            git -c "http.${SERVER_URL}/.extraheader=${auth_header}" fetch origin
             env -u GH_TOKEN bash -eo pipefail -c "$CI_CMD \"\$1\"" -- "origin/$BASE_REF"
           else
             env -u GH_TOKEN bash -eo pipefail -c "$FULL_CMD"

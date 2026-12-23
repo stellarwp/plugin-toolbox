@@ -45,6 +45,9 @@ on:
           *composer.json
           *composer.lock
           *codeception*.yml*
+          *codeception*.yaml*
+          *.suite*.yml*
+          *.suite*.yaml*
           *slic.json
           tests/*php*
           .github/*tests-php*

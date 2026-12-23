@@ -316,19 +316,45 @@ describe("Phase 1 reusable workflows and templates", () => {
     const fePlan = extractStepBlock(yaml, "Plan frontend and docs steps", "run");
 
     const out = runBashOutputs(phpPlan, {
+      EVENT_NAME: "pull_request",
       GROUPS_JSON: JSON.stringify({ php: true, "hardcoded-labels": false }),
       PHPCS_CMD: "",
+      PHPCS_CI_CMD: "composer phpcs-ci",
       SECURITY_CMD: "sec.sh",
       LABELS_CMD: "",
     });
     expect(out["run-any"]).toBe("true");
     expect(out["needs-php"]).toBe("false");
     expect(out["security"]).toBe("true");
+    expect(out["fetch-depth"]).toBe("1");
+
+    const prPhpcs = runBashOutputs(phpPlan, {
+      EVENT_NAME: "pull_request",
+      GROUPS_JSON: JSON.stringify({ php: true, "hardcoded-labels": false }),
+      PHPCS_CMD: "composer phpcs",
+      PHPCS_CI_CMD: "composer phpcs-ci",
+      SECURITY_CMD: "",
+      LABELS_CMD: "",
+    });
+    expect(prPhpcs["phpcs"]).toBe("true");
+    expect(prPhpcs["fetch-depth"]).toBe("0");
+
+    const pushPhpcs = runBashOutputs(phpPlan, {
+      EVENT_NAME: "push",
+      GROUPS_JSON: JSON.stringify({ php: true, "hardcoded-labels": false }),
+      PHPCS_CMD: "composer phpcs",
+      PHPCS_CI_CMD: "composer phpcs-ci",
+      SECURITY_CMD: "",
+      LABELS_CMD: "",
+    });
+    expect(pushPhpcs["fetch-depth"]).toBe("1");
 
     expect(
       runBash(phpPlan, {
+        EVENT_NAME: "pull_request",
         GROUPS_JSON: "{}",
         PHPCS_CMD: "phpcs",
+        PHPCS_CI_CMD: "",
         SECURITY_CMD: "",
         LABELS_CMD: "",
       }).code,
@@ -530,58 +556,156 @@ describe("Phase 1 reusable workflows and templates", () => {
       ).toBe(false);
     }
 
-    // 4. Execute extracted PR head-changed check script and verify stale head blocks PR comment
-    const headScript = extractStepBlock(workflow, "Verify PR head has not moved past the built commit", "script");
-    const runHeadCheck = async (builtSha: string, liveSha: string) => {
-      const outputs: Record<string, string> = {};
-      const prev = process.env.BUILT_SHA;
-      process.env.BUILT_SHA = builtSha;
+    // 4. Execute Post zip link and Mark outdated scripts: verify bot-only ownership and both race orderings
+    const postScript = extractStepBlock(workflow, "Post zip link on pull request", "script");
+    const invalidateScript = extractStepBlock(workflow, "Mark existing bot-owned zip comment as outdated", "script");
+    const AsyncFunction = Object.getPrototypeOf(async function () {}).constructor;
+
+    async function runCommentScript(
+      script: string,
+      opts: {
+        env: Record<string, string>;
+        liveHeadSha: string;
+        comments: Array<{ id: number; user: { login: string }; body: string }>;
+        viewerLogin?: string;
+      },
+    ) {
+      const created: Array<{ body: string }> = [];
+      const updated: Array<{ comment_id: number; body: string }> = [];
+      const savedEnv: Record<string, string | undefined> = {};
+      for (const [k, v] of Object.entries(opts.env)) {
+        savedEnv[k] = process.env[k];
+        process.env[k] = v;
+      }
       try {
-        const AsyncFunction = Object.getPrototypeOf(async function () {}).constructor;
-        await new AsyncFunction("github", "context", "core", headScript)(
-          { rest: { pulls: { get: async () => ({ data: { head: { sha: liveSha } } }) } } },
-          { repo: { owner: "stellarwp", repo: "demo" }, payload: { pull_request: { number: 42 } } },
+        await new AsyncFunction("github", "context", "core", script)(
           {
-            setOutput: (k: string, v: string) => {
-              outputs[k] = v;
+            paginate: async () => opts.comments,
+            rest: {
+              users: {
+                getAuthenticated: async () => {
+                  if (!opts.viewerLogin) throw new Error("403");
+                  return { data: { login: opts.viewerLogin } };
+                },
+              },
+              pulls: { get: async () => ({ data: { head: { sha: opts.liveHeadSha } } }) },
+              issues: {
+                listComments: () => {},
+                createComment: async ({ body }: { body: string }) => {
+                  created.push({ body });
+                },
+                updateComment: async ({ comment_id, body }: { comment_id: number; body: string }) => {
+                  updated.push({ comment_id, body });
+                },
+              },
             },
-            notice: () => {},
           },
+          { repo: { owner: "stellarwp", repo: "demo" }, payload: { pull_request: { number: 42 } } },
+          { info: () => {}, notice: () => {} },
         );
       } finally {
-        if (prev === undefined) delete process.env.BUILT_SHA;
-        else process.env.BUILT_SHA = prev;
+        for (const [k, v] of Object.entries(savedEnv)) {
+          if (v === undefined) delete process.env[k];
+          else process.env[k] = v;
+        }
       }
-      return outputs["is-current"];
+      return { created, updated };
+    }
+
+    const postEnv = {
+      BUILT_SHA: "aaa1111",
+      COMMENT_MARKER: "<!-- zip-link -->",
+      DOWNLOAD_URL_BASE: "https://cdn.example.com/",
+      ZIP_NAME: "demo.1.0.0-dev",
+      PRODUCTION: "no",
     };
-    expect(await runHeadCheck("aaa111", "aaa111")).toBe("true");
-    expect(await runHeadCheck("aaa111", "bbb222")).toBe("false");
 
-    const postCommentIf = extractStepIf(workflow, "Post zip link on pull request")!;
-    expect(
-      evalGithubExpr(postCommentIf, {
-        github: baseReviewCtx.github,
-        steps: { build: { outcome: "success" }, "head-check": { outputs: { "is-current": "false" } } },
-        env: fullEnv,
-      }),
-    ).toBe(false);
+    // Outsider spoofed comment with the same marker MUST be ignored; bot creates its own comment
+    const spoofRes = await runCommentScript(postScript, {
+      env: postEnv,
+      liveHeadSha: "aaa1111",
+      viewerLogin: "stellar-bot",
+      comments: [{ id: 99, user: { login: "outsider" }, body: "<!-- zip-link -->\nevil link" }],
+    });
+    expect(spoofRes.updated).toEqual([]);
+    expect(spoofRes.created.length).toBe(1);
+    expect(spoofRes.created[0].body).toContain("<!-- zip-sha:aaa1111 -->");
 
-    // 5. Verify pinned setup actions, HTTPS Slack enforcement, and separated invalidation concurrency
+    // Ordering A: PR head moved before build posts -> build skips posting stale link
+    const stalePostRes = await runCommentScript(postScript, {
+      env: postEnv,
+      liveHeadSha: "bbb2222",
+      viewerLogin: "stellar-bot",
+      comments: [],
+    });
+    expect(stalePostRes.created).toEqual([]);
+    expect(stalePostRes.updated).toEqual([]);
+
+    // Ordering B: Delayed invalidation arrives after bot already posted link for liveHeadSha -> preserves valid link
+    const delayedInvRes = await runCommentScript(invalidateScript, {
+      env: { COMMENT_MARKER: "<!-- zip-link -->", HEAD_REF: "feat/x", REPO_NAME: "demo" },
+      liveHeadSha: "aaa1111",
+      viewerLogin: "stellar-bot",
+      comments: [
+        { id: 99, user: { login: "outsider" }, body: "<!-- zip-link -->\nevil" },
+        { id: 100, user: { login: "stellar-bot" }, body: "<!-- zip-link -->\n<!-- zip-sha:aaa1111 -->\nlink" },
+      ],
+    });
+    expect(delayedInvRes.updated).toEqual([]);
+
+    // Invalidation when head actually moved past bot's built SHA updates ONLY the bot's comment
+    const realInvRes = await runCommentScript(invalidateScript, {
+      env: { COMMENT_MARKER: "<!-- zip-link -->", HEAD_REF: "feat/x", REPO_NAME: "demo" },
+      liveHeadSha: "bbb2222",
+      viewerLogin: "stellar-bot",
+      comments: [
+        { id: 99, user: { login: "outsider" }, body: "<!-- zip-link -->\nevil" },
+        { id: 100, user: { login: "stellar-bot" }, body: "<!-- zip-link -->\n<!-- zip-sha:aaa1111 -->\nlink" },
+      ],
+    });
+    expect(realInvRes.updated.length).toBe(1);
+    expect(realInvRes.updated[0].comment_id).toBe(100);
+    expect(realInvRes.updated[0].body).toContain("outdated");
+
+    // 5. Verify pinned setup actions, HTTPS Slack enforcement, and serialized per-PR queue concurrency
     expect(workflow).toContain("oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6");
     expect(workflow).toContain("shivammathur/setup-php@eb7c497e18156a6bbabfef1d3a82760b9eda3962");
     expect(workflow).toContain("curl -q -fsS --proto '=https' --proto-redir '=https' -X POST");
-    expect(template).toContain("generate-zip-invalidate-");
-    expect(template).toContain("generate-zip-build-");
+    expect(template).toContain("generate-zip-pr-");
     expect(template).toContain("queue: max");
     expect(template).toContain("slack-webhook-url:");
   });
 
-  test("php-tests rejects plugin collisions with target checkout and fingerprints install config in cache key", () => {
+  test("php-tests matches Codeception suite configs, rejects plugin collisions, and fingerprints install config in cache key", async () => {
     const workflow = readFile(WORKFLOWS, "php-tests.yml");
     expect(workflow.indexOf("$/" + ".github/actions/download-plugins")).toBeGreaterThan(
       workflow.indexOf("shivammathur/setup-php@v2"),
     );
     expect(workflow).toContain("uses: $/.github/actions/cleanup-slic");
+
+    // 0. Default changed-files globs match Codeception suite configuration files
+    const { decide } = require("../../.github/actions/changed-files/changes.js");
+    const defaultGlobsMatch = /changed-files:[\s\S]*?default: \|\n((?:          .+\n)+)/.exec(workflow);
+    expect(defaultGlobsMatch).not.toBeNull();
+    const globs = defaultGlobsMatch![1]
+      .split("\n")
+      .map((l) => l.trim())
+      .filter(Boolean);
+    for (const suiteFile of [
+      "tests/integration.suite.yml",
+      "tests/wpunit.suite.yml",
+      "tests/wpunit.suite.yml.dist",
+      "tests/wpunit.suite.dist.yml",
+    ]) {
+      const res = await decide({
+        eventName: "pull_request",
+        globs,
+        changedCount: 1,
+        caller: ".github/workflows/php-tests.yml",
+        listFiles: async () => [suiteFile],
+      });
+      expect(res.changed).toBe(true);
+    }
 
     // 1. Validate plugin dependency collision check
     const validatePlugins = extractStepBlock(workflow, "Validate plugin dependencies against target checkout", "run");
@@ -658,5 +782,70 @@ describe("Phase 1 reusable workflows and templates", () => {
     } finally {
       fs.rmSync(tmp, { recursive: true, force: true });
     }
+  });
+
+  test("php-compatibility fingerprints post-install-command, runs sequential versions, propagates failure, and gates platform check", () => {
+    const workflow = readFile(WORKFLOWS, "php-compatibility.yml");
+
+    // 1. Cache fingerprint changes when POST_INSTALL_COMMAND changes
+    const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "wf-compat-"));
+    try {
+      git(tmp, ["init", "-b", "main"]);
+      fs.writeFileSync(path.join(tmp, "composer.json"), '{"name":"a/b"}\n');
+      fs.writeFileSync(path.join(tmp, "composer.lock"), "{}\n");
+      git(tmp, ["add", "."]);
+      git(tmp, ["commit", "-m", "init"]);
+
+      const hashScript = extractStepBlock(workflow, "Hash Composer files", "run");
+      const h1 = runBashOutputs(hashScript, { POST_INSTALL_COMMAND: "" }, tmp).hash;
+      const h2 = runBashOutputs(hashScript, { POST_INSTALL_COMMAND: "composer strauss" }, tmp).hash;
+      expect(h1).not.toBe(h2);
+
+      // 2. Sequential execution and {version} substitution across multiple versions
+      const runChecks = extractStepBlock(workflow, "Run PHP compatibility checks", "run");
+      const logPath = path.join(tmp, "versions.log");
+      const ok = runBash(
+        runChecks,
+        {
+          TARGET_VERSIONS: "7.4, 8.3",
+          COMMAND_TEMPLATE: `echo "checked-{version}" >> ${JSON.stringify(logPath)}`,
+        },
+        tmp,
+      );
+      expect(ok.code).toBe(0);
+      expect(fs.readFileSync(logPath, "utf8").trim().split("\n")).toEqual(["checked-7.4", "checked-8.3"]);
+
+      // 3. Failure in first version stops execution and propagates non-zero exit
+      const failLog = path.join(tmp, "fail-versions.log");
+      const failed = runBash(
+        runChecks,
+        {
+          TARGET_VERSIONS: "7.4,8.3",
+          COMMAND_TEMPLATE: `echo "{version}" >> ${JSON.stringify(failLog)}; [ "{version}" != "7.4" ]`,
+        },
+        tmp,
+      );
+      expect(failed.code).toBe(1);
+      expect(fs.readFileSync(failLog, "utf8").trim().split("\n")).toEqual(["7.4"]);
+    } finally {
+      fs.rmSync(tmp, { recursive: true, force: true });
+    }
+
+    // 4. Optional check-min-php-platform step gate
+    const minPhpIf = extractStepIf(workflow, "Check minimum PHP platform against composer.json")!;
+    expect(
+      evalGithubExpr(minPhpIf, {
+        github: { event_name: "pull_request", repository: "stellarwp/demo", event: {} },
+        steps: { changes: { outputs: { changed: "true" } } },
+        inputs: { "check-min-php-platform": true as unknown as string },
+      }),
+    ).toBe(true);
+    expect(
+      evalGithubExpr(minPhpIf, {
+        github: { event_name: "pull_request", repository: "stellarwp/demo", event: {} },
+        steps: { changes: { outputs: { changed: "true" } } },
+        inputs: { "check-min-php-platform": false as unknown as string },
+      }),
+    ).toBe(false);
   });
 });

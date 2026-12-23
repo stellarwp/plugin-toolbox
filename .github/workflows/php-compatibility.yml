@@ -120,9 +120,16 @@ jobs:
       - name: Hash Composer files
         id: deps-hash
         if: steps.changes.outputs.changed == 'true'
+        env:
+          POST_INSTALL_COMMAND: ${{ inputs.post-install-command }}
         run: |
           set -euo pipefail
-          hash=$(git ls-files -z -- composer.json composer.lock | sort -z | xargs -0 -r sha256sum | sha256sum | cut -d' ' -f1)
+          hash=$(
+            {
+              git ls-files -z -- composer.json composer.lock | sort -z | xargs -0 -r sha256sum
+              printf 'post-install=%s\n' "$POST_INSTALL_COMMAND"
+            } | sha256sum | cut -d' ' -f1
+          )
           echo "hash=$hash" >> "$GITHUB_OUTPUT"
 
       - name: Restore production Composer dependencies

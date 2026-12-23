@@ -123,26 +123,60 @@ jobs:
       contents: read
       pull-requests: write
     steps:
-      - name: Find existing zip comment
-        id: find
-        uses: $/.github/actions/pr-comment
+      - name: Mark existing bot-owned zip comment as outdated
+        uses: actions/github-script@v9
+        env:
+          COMMENT_MARKER: ${{ inputs.comment-marker }}
+          HEAD_REF: ${{ github.event.pull_request.head.ref }}
+          REPO_NAME: ${{ github.event.repository.name }}
         with:
-          operation: find
-          marker: ${{ inputs.comment-marker }}
-          token: ${{ secrets.github-token || github.token }}
+          github-token: ${{ secrets.github-token || github.token }}
+          script: |
+            const marker = (process.env.COMMENT_MARKER || '').trim()
+            if (!marker) {
+              throw new Error('comment-marker must not be empty')
+            }
+            const { owner, repo } = context.repo
+            const issue_number = context.payload.pull_request.number
+            let ownerLogin = 'github-actions[bot]'
+            try {
+              const { data: me } = await github.rest.users.getAuthenticated()
+              if (me?.login) ownerLogin = me.login
+            } catch {
+              // Installation tokens (GITHUB_TOKEN) cannot call GET /user; default to github-actions[bot].
+            }
 
-      - name: Mark existing zip comment as outdated
-        if: steps.find.outputs.result == 'found'
-        uses: $/.github/actions/pr-comment
-        with:
-          operation: update
-          comment-id: ${{ steps.find.outputs.comment-id }}
-          marker: ${{ inputs.comment-marker }}
-          token: ${{ secrets.github-token || github.token }}
-          body: |
-            The zip link is outdated. It will be generated again when the pull request is approved.
+            const { data: pr } = await github.rest.pulls.get({ owner, repo, pull_number: issue_number })
+            const comments = await github.paginate(github.rest.issues.listComments, {
+              owner,
+              repo,
+              issue_number,
+              per_page: 100,
+            })
+            const existing = comments.find(
+              (c) =>
+                c.user?.login === ownerLogin &&
+                String(c.body || '').split(/\r?\n/, 1)[0].trim() === marker,
+            )
+            if (!existing) {
+              core.info('No bot-owned zip comment found to invalidate.')
+              return
+            }
 
-            If you need the zip file, run the Generate Zip workflow manually or request it via Slack: `bot package ${{ github.event.pull_request.head.ref }} for ${{ github.event.repository.name }}`
+            const shaMatch = /<!--\s*zip-sha:([0-9a-f]{7,64})\s*-->/i.exec(existing.body || '')
+            if (shaMatch && shaMatch[1] === pr.head.sha) {
+              core.notice(`Skipping invalidation: bot-owned zip comment already matches current head ${pr.head.sha}.`)
+              return
+            }
+
+            const body = [
+              marker,
+              `<!-- zip-outdated-for:${pr.head.sha} -->`,
+              'The zip link is outdated. It will be generated again when the pull request is approved.',
+              '',
+              `If you need the zip file, run the Generate Zip workflow manually or request it via Slack: \`bot package ${process.env.HEAD_REF} for ${process.env.REPO_NAME}\``,
+            ].join('\n')
+            await github.rest.issues.updateComment({ owner, repo, comment_id: existing.id, body })
 
   zip:
     name: Build Zip
@@ -293,36 +327,65 @@ jobs:
           fi
           aws s3 cp "$ZIP_PATH" "s3://${S3_BUCKET}/${ZIP_FILE}" --acl public-read "${endpoint_args[@]}"
 
-      - name: Verify PR head has not moved past the built commit
-        id: head-check
+      - name: Post zip link on pull request
         if: steps.build.outcome == 'success' && github.event.pull_request.number != '' && env.S3_CONFIGURED == 'true'
         uses: actions/github-script@v9
         env:
           BUILT_SHA: ${{ env.TARGET_REF }}
+          COMMENT_MARKER: ${{ inputs.comment-marker }}
+          DOWNLOAD_URL_BASE: ${{ inputs.download-url-base }}
+          ZIP_NAME: ${{ steps.name.outputs.zip-name }}
         with:
           github-token: ${{ secrets.github-token || github.token }}
           script: |
-            const { data: pr } = await github.rest.pulls.get({
-              owner: context.repo.owner,
-              repo: context.repo.repo,
-              pull_number: context.payload.pull_request.number,
-            })
-            const current = pr.head.sha === process.env.BUILT_SHA
-            if (!current) {
-              core.notice(`Skipping PR zip comment: head moved from ${process.env.BUILT_SHA} to ${pr.head.sha}.`)
+            const marker = (process.env.COMMENT_MARKER || '').trim()
+            if (!marker) {
+              throw new Error('comment-marker must not be empty')
             }
-            core.setOutput('is-current', String(current))
+            const { owner, repo } = context.repo
+            const issue_number = context.payload.pull_request.number
+            const builtSha = process.env.BUILT_SHA
+            const { data: pr } = await github.rest.pulls.get({ owner, repo, pull_number: issue_number })
+            if (pr.head.sha !== builtSha) {
+              core.notice(`Skipping PR zip comment: head moved from ${builtSha} to ${pr.head.sha}.`)
+              return
+            }
 
-      - name: Post zip link on pull request
-        if: steps.build.outcome == 'success' && github.event.pull_request.number != '' && env.S3_CONFIGURED == 'true' && steps.head-check.outputs.is-current == 'true'
-        uses: $/.github/actions/pr-comment
-        with:
-          operation: upsert
-          marker: ${{ inputs.comment-marker }}
-          issue-number: ${{ github.event.pull_request.number }}
-          token: ${{ secrets.github-token || github.token }}
-          body: |
-            [![Download ${{ env.PRODUCTION == 'yes' && 'Final ' || '' }}ZIP](https://img.shields.io/badge/Download_${{ env.PRODUCTION == 'yes' && 'Final-' || '' }}ZIP-${{ env.PRODUCTION == 'yes' && 'success' || 'blue' }})](${{ inputs.download-url-base }}${{ steps.name.outputs.zip-name }}.zip)
+            let ownerLogin = 'github-actions[bot]'
+            try {
+              const { data: me } = await github.rest.users.getAuthenticated()
+              if (me?.login) ownerLogin = me.login
+            } catch {
+              // Installation tokens (GITHUB_TOKEN) cannot call GET /user; default to github-actions[bot].
+            }
+
+            const comments = await github.paginate(github.rest.issues.listComments, {
+              owner,
+              repo,
+              issue_number,
+              per_page: 100,
+            })
+            const existing = comments.find(
+              (c) =>
+                c.user?.login === ownerLogin &&
+                String(c.body || '').split(/\r?\n/, 1)[0].trim() === marker,
+            )
+
+            const isProd = process.env.PRODUCTION === 'yes'
+            const label = isProd ? 'Download Final ZIP' : 'Download ZIP'
+            const badge = isProd ? 'Download_Final-ZIP-success' : 'Download_ZIP-blue'
+            const url = `${process.env.DOWNLOAD_URL_BASE}${process.env.ZIP_NAME}.zip`
+            const body = [
+              marker,
+              `<!-- zip-sha:${builtSha} -->`,
+              `[![${label}](https://img.shields.io/badge/${badge})](${url})`,
+            ].join('\n')
+
+            if (existing) {
+              await github.rest.issues.updateComment({ owner, repo, comment_id: existing.id, body })
+            } else {
+              await github.rest.issues.createComment({ owner, repo, issue_number, body })
+            }
 
       - name: Notify Slack
         if: steps.build.outcome == 'success' && env.SLACK_CONFIGURED == 'true' && inputs.slack-webhook-url != '' && inputs.slack-channel != '' && inputs.slack-thread != ''

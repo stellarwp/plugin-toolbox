@@ -64,15 +64,17 @@ permissions:
 concurrency:
   group: >-
     ${{
-      (github.event_name == 'pull_request' && github.event.action == 'synchronize') && format('generate-zip-invalidate-{0}', github.event.pull_request.number) ||
       (
-        github.event_name == 'pull_request_review' &&
-        github.event.action == 'submitted' &&
-        github.event.review.state == 'approved' &&
-        github.event.review.user.type != 'Bot' &&
-        contains(fromJSON('["OWNER","MEMBER","COLLABORATOR"]'), github.event.review.author_association) &&
-        github.event.pull_request.head.repo.full_name == github.repository
-      ) && format('generate-zip-build-{0}', github.event.pull_request.number) ||
+        (github.event_name == 'pull_request' && github.event.action == 'synchronize') ||
+        (
+          github.event_name == 'pull_request_review' &&
+          github.event.action == 'submitted' &&
+          github.event.review.state == 'approved' &&
+          github.event.review.user.type != 'Bot' &&
+          contains(fromJSON('["OWNER","MEMBER","COLLABORATOR"]'), github.event.review.author_association) &&
+          github.event.pull_request.head.repo.full_name == github.repository
+        )
+      ) && format('generate-zip-pr-{0}', github.event.pull_request.number) ||
       format('generate-zip-{0}', github.run_id)
     }}
   queue: max
