@@ -74,7 +74,7 @@ function readUInt64LE(buf: Buffer, offset: number): number {
   return Number(val);
 }
 
-function parseZipDirectory(buf: Buffer, maxEntries: number): ZipEntry[] {
+function parseZipDirectory(buf: Buffer, maxEntries: number): { entries: ZipEntry[]; cdOffset: number } {
   let eocd = -1;
   const minPos = Math.max(0, buf.length - 22 - 0xffff);
   for (let at = buf.length - 22; at >= minPos; at--) {
@@ -222,7 +222,7 @@ function parseZipDirectory(buf: Buffer, maxEntries: number): ZipEntry[] {
     throw new ArchiveError("the archive is malformed");
   }
 
-  return entries;
+  return { entries, cdOffset };
 }
 
 function checkControl(name: string): void {
@@ -327,12 +327,19 @@ interface CheckedEntry {
   isDir: boolean;
 }
 
-function inspect(buf: Buffer, entries: ZipEntry[], archiveBytes: number, limits: ArchiveLimits): CheckedEntry[] {
+function inspect(
+  buf: Buffer,
+  entries: ZipEntry[],
+  cdOffset: number,
+  archiveBytes: number,
+  limits: ArchiveLimits,
+): CheckedEntry[] {
   if (entries.length > limits.maxEntries) {
     throw new ArchiveError(`the archive has more than ${limits.maxEntries} entries`);
   }
 
   const kept: CheckedEntry[] = [];
+  const spans: Array<{ start: number; end: number }> = [];
   const rawNames = new Set<string>();
   const kinds = new Map<string, "file" | "dir">();
   const spellings = new Map<string, string>();
@@ -341,7 +348,8 @@ function inspect(buf: Buffer, entries: ZipEntry[], archiveBytes: number, limits:
   for (const entry of entries) {
     const { name, parts, isDir } = checkName(entry, limits);
     checkType(entry, isDir);
-    checkLocalHeader(buf, entry, name);
+    const { dataEnd } = checkLocalHeader(buf, entry, cdOffset, name);
+    spans.push({ start: entry.localHeaderOffset, end: dataEnd });
 
     const rawKey = entry.rawName.toString("hex");
     if (rawNames.has(rawKey)) {
@@ -379,6 +387,13 @@ function inspect(buf: Buffer, entries: ZipEntry[], archiveBytes: number, limits:
     kept.push({ entry, parts, isDir });
   }
 
+  spans.sort((a, b) => a.start - b.start || a.end - b.end);
+  for (let i = 1; i < spans.length; i++) {
+    if (spans[i - 1].end > spans[i].start) {
+      throw new ArchiveError("the archive is malformed");
+    }
+  }
+
   if (total > limits.maxExpandedBytes) {
     throw new ArchiveError(`the archive expands past ${limits.maxExpandedBytes} bytes`);
   }
@@ -414,9 +429,14 @@ function pluginRoot(kept: CheckedEntry[]): string[] {
   );
 }
 
-function checkLocalHeader(buf: Buffer, entry: ZipEntry, expectedName?: string): { dataStart: number; dataEnd: number } {
+function checkLocalHeader(
+  buf: Buffer,
+  entry: ZipEntry,
+  cdOffset: number,
+  expectedName?: string,
+): { dataStart: number; dataEnd: number } {
   const at = entry.localHeaderOffset;
-  if (at + 30 > buf.length || buf.readUInt32LE(at) !== SIG_LOCAL) {
+  if (at + 30 > cdOffset || buf.readUInt32LE(at) !== SIG_LOCAL) {
     throw new ArchiveError("the archive is malformed");
   }
   const localFlags = buf.readUInt16LE(at + 6);
@@ -430,14 +450,14 @@ function checkLocalHeader(buf: Buffer, entry: ZipEntry, expectedName?: string): 
   const localNameLen = buf.readUInt16LE(at + 26);
   const localExtraLen = buf.readUInt16LE(at + 28);
   const localNameEnd = at + 30 + localNameLen;
-  if (localNameEnd > buf.length || localNameLen !== entry.rawName.length) {
+  if (localNameEnd > cdOffset || localNameLen !== entry.rawName.length) {
     throw new ArchiveError("the archive is malformed");
   }
   if (!buf.subarray(at + 30, localNameEnd).equals(entry.rawName)) {
     throw new ArchiveError("the archive is malformed");
   }
   const dataStart = localNameEnd + localExtraLen;
-  if (dataStart > buf.length) {
+  if (dataStart > cdOffset) {
     throw new ArchiveError("the archive is malformed");
   }
   if (expectedName !== undefined && localExtraLen > 0) {
@@ -449,14 +469,14 @@ function checkLocalHeader(buf: Buffer, entry: ZipEntry, expectedName?: string): 
     }
   }
   const dataEnd = dataStart + entry.compressedSize;
-  if (dataEnd > buf.length) {
+  if (dataEnd > cdOffset) {
     throw new ArchiveError("the archive is malformed");
   }
   return { dataStart, dataEnd };
 }
 
-function readEntryData(buf: Buffer, entry: ZipEntry, remainingBytes: number): Buffer {
-  const { dataStart, dataEnd } = checkLocalHeader(buf, entry);
+function readEntryData(buf: Buffer, entry: ZipEntry, cdOffset: number, remainingBytes: number): Buffer {
+  const { dataStart, dataEnd } = checkLocalHeader(buf, entry, cdOffset);
 
   const compressed = buf.subarray(dataStart, dataEnd);
   let data: Buffer;
@@ -499,8 +519,8 @@ export function extract(zipPath: string, dest: string, overrides?: Partial<Archi
 
   const realDest = fs.realpathSync(dest);
   const buf = fs.readFileSync(zipPath);
-  const entries = parseZipDirectory(buf, limits.maxEntries);
-  const kept = inspect(buf, entries, size, limits);
+  const { entries, cdOffset } = parseZipDirectory(buf, limits.maxEntries);
+  const kept = inspect(buf, entries, cdOffset, size, limits);
   const root = pluginRoot(kept);
 
   let written = 0;
@@ -527,7 +547,7 @@ export function extract(zipPath: string, dest: string, overrides?: Partial<Archi
     }
 
     const remaining = limits.maxExpandedBytes - written;
-    const data = readEntryData(buf, entry, remaining);
+    const data = readEntryData(buf, entry, cdOffset, remaining);
     written += data.length;
     if (written > limits.maxExpandedBytes) {
       throw new ArchiveError(`the archive expands past ${limits.maxExpandedBytes} bytes`);

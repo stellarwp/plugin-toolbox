@@ -113,7 +113,10 @@ export function parseXml(input: string): XmlNode {
 
   function skipPI(): void {
     pos += 2;
-    readName();
+    const target = readName();
+    if (target.toLowerCase() === "xml") {
+      throw new XmlParseError("misplaced or invalid XML declaration");
+    }
     if (pos < len && !src.startsWith("?>", pos)) {
       const beforeWs = pos;
       skipWs();
@@ -234,6 +237,17 @@ export function parseXml(input: string): XmlNode {
     }
 
     throw new XmlParseError(`unclosed tag <${tag}>`);
+  }
+
+  if (src.startsWith("<?xml") && (len === 5 || !isNameChar(src[5]))) {
+    const xmlDecl =
+      /^<\?xml[ \t\r\n]+version[ \t\r\n]*=[ \t\r\n]*(?:"1\.[0-9]+"|'1\.[0-9]+')(?:[ \t\r\n]+encoding[ \t\r\n]*=[ \t\r\n]*(?:"[A-Za-z][A-Za-z0-9._-]*"|'[A-Za-z][A-Za-z0-9._-]*'))?(?:[ \t\r\n]+standalone[ \t\r\n]*=[ \t\r\n]*(?:"(?:yes|no)"|'(?:yes|no)'))?[ \t\r\n]*\?>/.exec(
+        src,
+      );
+    if (!xmlDecl) {
+      throw new XmlParseError("malformed XML declaration");
+    }
+    pos = xmlDecl[0].length;
   }
 
   skipMisc();

@@ -247,6 +247,32 @@ describe("wporg-svn archive", () => {
     expect(fs.readdirSync(dest)).toEqual([]);
   });
 
+  test("rejects entry whose compressed data overlaps the next local header", () => {
+    writeZip(zipPath, { ...PLUGIN, "extra.txt": "payload" });
+    const blob = Buffer.from(fs.readFileSync(zipPath));
+    const eocd = blob.lastIndexOf(Buffer.from("PK\x05\x06", "latin1"));
+    const cdOffset = blob.readUInt32LE(eocd + 16);
+    const origCompSize = blob.readUInt32LE(cdOffset + 20);
+    blob.writeUInt32LE(origCompSize + 10, cdOffset + 20);
+    fs.writeFileSync(zipPath, blob);
+    expect(() => extract(zipPath, dest)).toThrow(/malformed/);
+    expect(fs.readdirSync(dest)).toEqual([]);
+  });
+
+  test("rejects entry whose compressed data extends into the central directory", () => {
+    writeZip(zipPath, PLUGIN);
+    const blob = Buffer.from(fs.readFileSync(zipPath));
+    const eocd = blob.lastIndexOf(Buffer.from("PK\x05\x06", "latin1"));
+    const cdOffset = blob.readUInt32LE(eocd + 16);
+    const lastCd = blob.lastIndexOf(Buffer.from("PK\x01\x02", "latin1"), eocd);
+    expect(lastCd).toBeGreaterThanOrEqual(cdOffset);
+    const origCompSize = blob.readUInt32LE(lastCd + 20);
+    blob.writeUInt32LE(origCompSize + 8, lastCd + 20);
+    fs.writeFileSync(zipPath, blob);
+    expect(() => extract(zipPath, dest)).toThrow(/malformed/);
+    expect(fs.readdirSync(dest)).toEqual([]);
+  });
+
   test("rejects mismatched local and central directory filenames", () => {
     writeZip(zipPath, { ...PLUGIN, "main.php": "<?php echo 1;" });
     const blob = Buffer.from(fs.readFileSync(zipPath));
