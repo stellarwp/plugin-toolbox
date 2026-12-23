@@ -60,7 +60,7 @@ function parseGroups(raw) {
   let current = null
 
   for (const rawLine of trimmed.split(/\r?\n/)) {
-    const withoutComment = rawLine.trim().startsWith('#') ? '' : rawLine
+    const withoutComment = stripYamlInlineComment(rawLine)
     if (!withoutComment.trim()) {
       continue
     }
@@ -100,6 +100,39 @@ function parseGroups(raw) {
   }
 
   return result
+}
+
+function stripYamlInlineComment(line) {
+  let quote = null
+  for (let i = 0; i < line.length; i += 1) {
+    const ch = line[i]
+    if (quote === '"') {
+      if (ch === '\\' && i + 1 < line.length) {
+        i += 1
+        continue
+      }
+      if (ch === '"') {
+        quote = null
+      }
+      continue
+    }
+    if (quote === "'") {
+      if (ch === "'" && line[i + 1] === "'") {
+        i += 1
+        continue
+      }
+      if (ch === "'") {
+        quote = null
+      }
+      continue
+    }
+    if (ch === '"' || ch === "'") {
+      quote = ch
+    } else if (ch === '#' && (i === 0 || /\s/.test(line[i - 1]))) {
+      return line.slice(0, i).trimEnd()
+    }
+  }
+  return line
 }
 
 function stripYamlQuotes(value) {

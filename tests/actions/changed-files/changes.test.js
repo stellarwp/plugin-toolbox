@@ -42,19 +42,23 @@ describe('changed-files', () => {
       const yaml = `
 # comment
 views:
-  - src/views/*
-  - 'src/admin_views/*'
+  - src/views/* # unquoted comment
+  - 'src/admin_views/*' # single-quoted comment
+  - "*.php" # double-quoted comment
+  - "literal#hash.txt"
 flush:
 - *.txt
-scripts: "*.sh"
+scripts: "*.sh" # inline value comment
+inlineList: ["*.css"] # inline array comment
 empty: []
 `
       assert.deepEqual(
         { ...parseGroups(yaml) },
         {
-          views: ['src/views/*', 'src/admin_views/*'],
+          views: ['src/views/*', 'src/admin_views/*', '*.php', 'literal#hash.txt'],
           flush: ['*.txt'],
           scripts: ['*.sh'],
+          inlineList: ['*.css'],
           empty: [],
         },
       )

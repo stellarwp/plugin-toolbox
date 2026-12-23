@@ -12,8 +12,10 @@ mismatch.
 
 ## Supported constraints
 
-Handles Composer `require.php` constraints including `>=`, `>`, `^`, `~`, wildcards (`*`, `x`, `X`),
-hyphen ranges (`8.1 - 8.3`), OR branches (`^7.4 || ^8.0`), and `!=` exclusions (`>=7.4 !=7.4.0`).
+Handles Composer 2 `require.php` constraints including `>=`, `>`, `^`, `~`, wildcards (`*`, `x`,
+`X`), hyphen ranges (`8.1 - 8.3`), OR branches (`^7.4 || ^8.0`), and `!=` tokens (`>=7.4 !=7.4.0`),
+matching the lower-bound semantics Composer uses when generating `platform_check.php` (`>7.4`
+normalizes to `> 7.4.0` / minimum `7.4.1`, and `!=` does not shift the lower bound).
 
 ## Tests
 
