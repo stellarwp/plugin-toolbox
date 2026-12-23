@@ -1,8 +1,5 @@
 /**
  * Shared paths, fixtures and the action runner for the wporg-svn tests.
- *
- * Every SVN write here goes to a throwaway file:// repository, and the write
- * guard (guard/bin) sits first on PATH for every subprocess, hooks included.
  */
 
 import fs from "node:fs";
@@ -20,7 +17,6 @@ export const GUARD_BIN = path.join(TESTS, "guard", "bin");
 
 export const SLUG = "fixture-plugin";
 export const USERNAME = "fixture-user";
-// Sentinels: neither may ever appear in anything an action prints or writes.
 export const PASSWORD = "sentinel-password-7c1e";
 export const SIGNATURE = "sentinel-signature-93ab";
 
@@ -531,7 +527,6 @@ export function certificate(): { cert: string; key: string } {
       try {
         fs.rmSync(dir, { recursive: true, force: true });
       } catch {
-        // ignore
       }
     });
   }
@@ -688,7 +683,6 @@ export class ActionHarness {
     const summary = fs.readFileSync(path.join(this.tmp, "github-summary"), "utf8");
     const result: ActionResult = { code, stdout, stderr, log: stdout + stderr, outputs, summary };
 
-    // Invariants for every run, successful or not.
     const leftover = fs.readdirSync(this.scratch);
     if (leftover.length > 0) {
       throw new Error(`the action left temporary files behind: ${leftover.join(", ")}`);

@@ -1,7 +1,3 @@
-/**
- * ZIP inspection, safe extraction and plugin root resolution.
- */
-
 import { afterEach, beforeEach, describe, expect, test } from "bun:test";
 import crypto from "node:crypto";
 import fs from "node:fs";

@@ -1,15 +1,6 @@
 #!/usr/bin/env bun
 /**
  * Answer questions about the XML that svn prints. The XML arrives on stdin.
- *
- * Usage:
- *   svnxml.ts kind NAME     print dir, file or absent for NAME in `svn list --xml`
- *   svnxml.ts names         print every entry name in `svn list --xml`
- *   svnxml.ts check-props   exit 1 when `svn proplist -R --xml` shows a property
- *                           that rewrites file bytes or pulls content from elsewhere
- *   svnxml.ts diff-empty    exit 0 when `svn diff --summarize --xml` lists nothing
- *
- * Unreadable XML exits 3, so it is never mistaken for an answer.
  */
 
 export class XmlParseError extends Error {

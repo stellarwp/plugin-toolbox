@@ -1,10 +1,3 @@
-/**
- * The action.yml files wire inputs, scripts and outputs together correctly.
- *
- * actionlint checks the syntax; this checks the contract with the scripts, which
- * no linter knows about. The files are read as text: they are ours and simple.
- */
-
 import { describe, expect, test } from "bun:test";
 import fs from "node:fs";
 import path from "node:path";

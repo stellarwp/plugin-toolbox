@@ -1,7 +1,3 @@
-/**
- * Unit tests for svnxml.ts XML parser and CLI commands.
- */
-
 import { describe, expect, test } from "bun:test";
 import { XmlParseError, parseXml, runSvnXml } from "../../.github/actions/wporg-svn/lib/svnxml.ts";
 

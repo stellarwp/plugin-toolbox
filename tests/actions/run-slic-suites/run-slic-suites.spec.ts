@@ -1,13 +1,3 @@
-/**
- * Unit tests for run-slic-suites.ts:
- * - multi-suite pass with DB snapshot/reset/import & mu-plugins restore
- * - middle-suite failure with fail-fast: false vs true
- * - symlink safety in mu-plugins & report.xml
- * - JUnit report.xml move + workspace unlink dedup (1x)
- * - GitHub step summary markdown table formatting
- * - missing SLIC_BIN / target / invalid suite error handling
- */
-
 import { afterEach, beforeEach, describe, expect, test } from "bun:test";
 import fs from "node:fs";
 import os from "node:os";
@@ -197,10 +187,8 @@ esac
     expect(calls).toContain("run wpunit --ext DotReporter --debug");
     expect(calls).toContain("run snapshot --ext DotReporter --debug");
 
-    // Snapshot file cleaned up after batch.
     expect(fs.existsSync(path.join(wpContent, "ci-slic-batch-snapshot.sql"))).toBe(false);
 
-    // Exact 1x JUnit staging: moved to RUNNER_TEMP/slic-batch/<suite>/report.xml and unlinked from workspace.
     expect(fs.existsSync(path.join(outputDir, "report.xml"))).toBe(false);
     for (const suite of ["integration", "wpunit", "snapshot"]) {
       const staged = path.join(runnerTemp, "slic-batch", suite, "report.xml");
@@ -226,7 +214,6 @@ esac
       ["snapshot", "PASS", 0],
     ]);
 
-    // Failure log and _output artifact captured for failing suite only.
     const failLog = path.join(res.failureDir, "wpunit", "output.log");
     expect(fs.existsSync(failLog)).toBe(true);
     expect(fs.readFileSync(failLog, "utf8")).toContain("failure detail for wpunit");

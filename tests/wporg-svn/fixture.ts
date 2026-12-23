@@ -1,13 +1,7 @@
 #!/usr/bin/env bun
 /**
  * The end-to-end fixture for CI: a file:// plugin repository at release 1.0,
- * and a local HTTPS host serving the 1.1 ZIP. Nothing here talks to wordpress.org.
- *
- * Usage:
- *   fixture.ts up DIR           create the fixture in DIR, write DIR/env (KEY=value
- *                               lines for $GITHUB_ENV), then serve until killed
- *   fixture.ts check DIR VERSION  exit 0 when tags/VERSION and trunk both match the
- *                               artifact and trunk's Stable Tag is VERSION
+ * and a local HTTPS host serving the 1.1 ZIP.
  */
 
 import fs from "node:fs";
@@ -36,7 +30,6 @@ async function up(folder: string): Promise<void> {
     `WPORG_SVN_TEST_ROOT=${repo.root}\nCURL_CA_BUNDLE=${https.ca}\nFIXTURE_ZIP_URL=${https.url}/release.zip?sig=fixture\n`,
   );
   fs.renameSync(tmpEnv, path.join(folder, "env"));
-  // Keep serving until terminated.
   await new Promise(() => {});
 }
 

@@ -1,7 +1,3 @@
-/**
- * The test-only write guard: no test or QA run may write to a non-file:// repository.
- */
-
 import { afterEach, beforeEach, describe, expect, test } from "bun:test";
 import fs from "node:fs";
 import os from "node:os";
@@ -9,7 +5,7 @@ import path from "node:path";
 import { refusal } from "./guard/write_guard.ts";
 import { GUARD_BIN, baseEnv, hasSvnTools } from "./support.ts";
 
-const REMOTE = "https://plugins.svn.wordpress.org.invalid/fixture-plugin"; // .invalid never resolves
+const REMOTE = "https://plugins.svn.wordpress.org.invalid/fixture-plugin";
 const LOCAL = "file:///tmp/repo/fixture-plugin";
 
 const rootOf = (remote: boolean) => () => (remote ? REMOTE : LOCAL);

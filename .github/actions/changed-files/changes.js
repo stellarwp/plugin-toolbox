@@ -6,9 +6,6 @@
  * decide is pure, so a test covers every branch of the decision. run reads the environment the
  * action manifest built, lists the pull request's files through the API and sets the `changed`
  * and `groups` outputs.
- *
- * Fails open (`changed: true`, all groups `true`) on API errors, rate limits, timeouts, or
- * GitHub's 3,000-file truncation limit so a transient API failure never skips CI checks.
  */
 
 const { globToRegExp } = require('../../lib/glob.js')
@@ -17,18 +14,16 @@ const { lines } = require('../../lib/inputs.js')
 /** The API stops listing a pull request's files at this many. */
 const FILES_API_LIMIT = 3000
 
-/** Default timeout for listing PR files before failing open. */
 const DEFAULT_API_TIMEOUT_MS = 30_000
 
-/** Matches `.php` files under `.github/` or any nested `src/.github/` path. */
 const GITHUB_PHP_RE = /(?:^|\/)\.github\/.*\.php$/i
 
 /**
  * Parses a `groups` input string (JSON object or simple YAML mapping) into `{ name: string[] }`.
  *
- * @param {string|object|undefined} raw Raw `groups` input.
+ * @param {string|object|undefined} raw
  *
- * @returns {Record<string, string[]>} Parsed named glob groups.
+ * @returns {Record<string, string[]>}
  */
 function parseGroups(raw) {
   if (!raw) {
@@ -52,12 +47,6 @@ function parseGroups(raw) {
     return normalizeGroupsObject(parsed)
   }
 
-  // Simple YAML mapping:
-  //   group-name:
-  //     - pattern1
-  //     - pattern2
-  //   other-group: "*.php"
-  //   empty-group: []
   const result = {}
   let current = null
 
@@ -130,11 +119,6 @@ function normalizeGroupsObject(obj) {
   return out
 }
 
-/**
- * Compiles positive and negative (`!pattern`) globs into matchers.
- *
- * @param {string[]} globs Raw glob list.
- */
 function compileGlobs(globs) {
   const include = []
   const exclude = []
@@ -153,17 +137,6 @@ function compileGlobs(globs) {
   return { include, exclude }
 }
 
-/**
- * Tests whether a file matches a compiled glob specification.
- *
- * Safety invariant: `.php` files under `.github/` or nested `src/.github/` paths are never
- * exempted by `!` negation patterns.
- *
- * @param {string} file File path relative to repo root.
- * @param {{include: RegExp[], exclude: RegExp[]}} compiled Compiled matcher.
- *
- * @returns {boolean} True when the file matches.
- */
 function matchesCompiled(file, compiled) {
   const included =
     compiled.include.length === 0 || compiled.include.some((pattern) => pattern.test(file))
@@ -187,10 +160,6 @@ function allGroups(groupNames, value) {
   return out
 }
 
-/**
- * Normalizes the result of `listFiles()`, which may return either `string[]` (legacy/simple
- * callers) or `{ paths: string[], entryCount: number }` (API pagination with exact count).
- */
 function normalizeListed(listed) {
   if (Array.isArray(listed)) {
     return { paths: listed, entryCount: listed.length }
@@ -260,7 +229,6 @@ async function decide({ eventName, globs = [], groups = {}, changedCount = 0, ca
 
   const files = listed.paths
 
-  // If the caller workflow file itself changed, every check runs.
   if (caller && files.includes(caller)) {
     return {
       changed: true,
@@ -317,9 +285,6 @@ async function decide({ eventName, globs = [], groups = {}, changedCount = 0, ca
   }
 }
 
-/**
- * Runs a promise with an upper-bound timeout so a hung API request fails open.
- */
 function withTimeout(promise, ms) {
   let timer
   return Promise.race([

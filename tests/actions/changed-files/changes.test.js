@@ -189,7 +189,6 @@ empty: []
         assert.equal(result.changed, true, `expected ${file} not to be exempted`)
       }
 
-      // Non-PHP files under .github/ can still be excluded.
       const nonPhp = await decide(
         pullRequest({
           globs: ['*', '!.github/*'],

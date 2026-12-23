@@ -1,7 +1,3 @@
-/**
- * set-stable: copy tags/<version>/readme.txt over trunk/readme.txt, server-side only.
- */
-
 import { afterEach, beforeEach, describe, expect, test } from "bun:test";
 import fs from "node:fs";
 import path from "node:path";

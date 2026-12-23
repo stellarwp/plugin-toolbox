@@ -1,16 +1,6 @@
 #!/usr/bin/env bun
 /**
  * Batch runner for Codeception suites on a single booted slic stack.
- *
- * Isolation guarantees:
- * - Exports one clean WordPress DB snapshot before suite #1 and resets + re-imports before each
- *   subsequent suite.
- * - Snapshots and restores `wp-content/mu-plugins` between suites using `lstat`, refusing symlinks
- *   so nothing can traverse outside `mu-plugins`.
- * - Moves each suite's `_output/report.xml` to `$RUNNER_TEMP/slic-batch/<suite>/report.xml` and
- *   unlinks the workspace copy so Blacksmith JUnit parsers count each test exactly 1x.
- * - Writes a per-suite summary table (`Suite`, `Status`, `Duration`, `Exit code`) to
- *   `$GITHUB_STEP_SUMMARY` and stages per-suite failure logs and `_output` in `$RUNNER_TEMP`.
  */
 
 import fs from "node:fs";
@@ -109,10 +99,6 @@ function assertNotSymlink(targetPath: string, label: string): fs.Stats {
   return st;
 }
 
-/**
- * Recursively copies regular files and directories from `src` to `dst`, refusing symlinks or
- * special files so nothing can traverse outside the directory.
- */
 export function copyTreeSafe(src: string, dst: string, label: string): void {
   const srcStat = assertNotSymlink(src, label);
   if (!srcStat.isDirectory()) {
@@ -136,10 +122,6 @@ export function copyTreeSafe(src: string, dst: string, label: string): void {
   }
 }
 
-/**
- * Clears all entries inside `dir` without following symlinks (symlinks created by a suite are
- * unlinked directly rather than followed).
- */
 export function clearDirSafe(dir: string, label: string): void {
   const st = assertNotSymlink(dir, label);
   if (!st.isDirectory()) {
@@ -436,7 +418,6 @@ export function runBatch(
           fs.unlinkSync(snapshotHostPath);
         }
       } catch {
-        // Ignore if snapshot was never written or already removed.
       }
     }
   }

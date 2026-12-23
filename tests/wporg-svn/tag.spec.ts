@@ -1,7 +1,3 @@
-/**
- * tag: create tags/<version> in one commit, as a copy of the stable tag that matches the ZIP exactly.
- */
-
 import { afterEach, beforeEach, describe, expect, test } from "bun:test";
 import fs from "node:fs";
 import os from "node:os";

@@ -1,7 +1,3 @@
-/**
- * update-trunk: replace trunk with tags/<version> in one atomic, revision-pinned commit.
- */
-
 import { afterEach, beforeEach, describe, expect, test } from "bun:test";
 import fs from "node:fs";
 import path from "node:path";

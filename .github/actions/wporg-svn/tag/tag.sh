@@ -9,7 +9,6 @@ ACTION_NAME="wporg-svn tag"
 # shellcheck source=SCRIPTDIR/../lib/svn.sh
 . "${BASH_SOURCE[0]%/*}/../lib/svn.sh"
 
-# Keep in step with MAX_ARCHIVE_BYTES in lib/archive.ts.
 MAX_ZIP_BYTES=268435456
 
 require_tools svn bun curl

@@ -1,15 +1,3 @@
-/**
- * Read-only checks against real wordpress.org plugins. Opt-in: WPORG_LIVE=1.
- *
- * Nothing here writes to wordpress.org. The read helpers never write, every write
- * in the mirror test goes to a local file:// repository, and the write guard is
- * first on PATH for all of it.
- *
- *   WPORG_LIVE=1 bun test tests/wporg-svn/live.spec.ts
- *   WPORG_LIVE_PLUGINS  plugins for the read checks (comma-separated)
- *   WPORG_LIVE_MIRROR   plugins for the mirror release (comma-separated)
- */
-
 import { afterEach, beforeEach, describe, expect, test } from "bun:test";
 import fs from "node:fs";
 import os from "node:os";

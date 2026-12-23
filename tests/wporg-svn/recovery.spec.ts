@@ -1,11 +1,3 @@
-/**
- * Races, failed commits, cancellation, ambiguous writes and secret handling.
- *
- * Most failures come from real repository hooks. A few come from PATH wrappers:
- * those simulate what a file:// repository cannot produce (a lost network
- * response, an authentication or TLS failure), and each says so.
- */
-
 import { afterEach, beforeEach, describe, expect, test } from "bun:test";
 import fs from "node:fs";
 import path from "node:path";
@@ -330,7 +322,6 @@ if [ "$n" = ${number} ]; then ${command}; fi\n`,
             fs.accessSync(target, fs.constants.X_OK);
             fs.symlinkSync(target, link);
           } catch {
-            // ignore non-executable entries
           }
         }
       }

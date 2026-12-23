@@ -1,15 +1,6 @@
 #!/usr/bin/env bun
 /**
  * Release metadata: numeric versions, the readme Stable Tag, the plugin header.
- *
- * Usage:
- *   release.ts version V            exit 0 when V is a numeric version
- *   release.ts compare A B          print lt, eq or gt
- *   release.ts equivalents V        print the stdin lines numerically equal to V
- *   release.ts stable-tag README    print the readme's Stable Tag value
- *   release.ts plugin-version DIR   print the Version header of DIR's plugin file
- *
- * Errors go to stderr without echoing file contents, and exit 1.
  */
 
 import fs from "node:fs";
@@ -54,8 +45,6 @@ function versionKey(value: string): Array<[number, string]> {
   if (!isVersion(value)) {
     throw new ReleaseError("not a numeric version");
   }
-  // Compare digit strings by (length, text) after dropping leading zeros:
-  // arbitrary precision without Number overflow.
   return value.split(".").map((part) => {
     const trimmed = part.replace(/^0+/, "") || "0";
     return [trimmed.length, trimmed];
@@ -152,7 +141,6 @@ export function stableTag(data: Uint8Array): string {
     return "";
   }
 
-  // Title line, unless the readme starts straight with a header field.
   let line = firstNonWhitespace();
   let name = stripChars(line, "#= \t\0\x0b");
   if (readmeHeader(line, true)) {
@@ -176,7 +164,7 @@ export function stableTag(data: Uint8Array): string {
     const header = readmeHeader(line);
     if (header === null) {
       if (!phpEmpty(line)) {
-        break; // The short description: the header section is over.
+        break;
       }
       lastBlank = true;
     } else {

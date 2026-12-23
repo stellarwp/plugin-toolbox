@@ -1,15 +1,6 @@
 #!/usr/bin/env bun
 /**
  * Refuse SVN writes to anything but file:// repositories.
- *
- * Test-only. The bin/ shims put this in front of the real svn, svnmucc and
- * svnrdump, so no test, fixture or QA run can write to a production repository,
- * even by mistake.
- * Reads pass straight through. The rule is deliberately conservative: anything
- * that looks like a write is checked, and a false refusal only fails loudly.
- *
- * Usage: write_guard.ts svn|svnmucc|svnrdump ARGS...
- * With WRITE_GUARD_LOG set, every argv is appended to that file as a JSON line.
  */
 
 import fs from "node:fs";

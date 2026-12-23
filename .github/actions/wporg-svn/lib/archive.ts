@@ -1,13 +1,6 @@
 #!/usr/bin/env bun
 /**
  * Inspect a plugin ZIP before extracting anything, then extract it safely.
- *
- * Usage:
- *   archive.ts extract ZIP DEST   extract into the empty directory DEST and print
- *                                 the plugin root (DEST or its one wrapper directory)
- *
- * Every entry is checked before the first byte is written. Errors go to stderr
- * without echoing entry names, and exit 1.
  */
 
 import fs from "node:fs";
@@ -39,7 +32,6 @@ export const defaultLimits: ArchiveLimits = {
   maxPathBytes: MAX_PATH_BYTES,
 };
 
-// Packaging noise skipped (never extracted): macOS resource forks and Finder files.
 const NOISE_TOP = "__MACOSX";
 const NOISE_NAME = ".DS_Store";
 const VCS = new Set([".svn", ".git"]);

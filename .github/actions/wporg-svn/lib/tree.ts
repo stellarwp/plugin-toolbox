@@ -1,14 +1,6 @@
 #!/usr/bin/env bun
 /**
  * Make a working copy match an artifact tree exactly, and compare trees.
- *
- * Usage:
- *   tree.ts sync SRC WC              make WC's files match SRC; WC/.svn is untouched
- *   tree.ts reconcile WC CONFIG_DIR  schedule the SVN adds, deletes and replacements
- *                                    that make WC commit as it now is; print the
- *                                    number of changed paths
- *   tree.ts compare A B              exit 0 when A and B hold the same paths, kinds
- *                                    and bytes (a top-level .svn is ignored)
  */
 
 import fs from "node:fs";
