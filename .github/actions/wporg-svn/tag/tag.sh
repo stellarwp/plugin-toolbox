@@ -9,10 +9,9 @@ ACTION_NAME="wporg-svn tag"
 # shellcheck source=SCRIPTDIR/../lib/svn.sh
 . "${BASH_SOURCE[0]%/*}/../lib/svn.sh"
 
-# Keep in step with MAX_ARCHIVE_BYTES in lib/archive.py.
 MAX_ZIP_BYTES=268435456
 
-require_tools svn python3 curl
+require_tools svn bun curl
 validate_slug
 validate_credentials
 [ -n "${WPORG_ZIP_URL:-}" ] || fail "zip-url is required"
@@ -25,8 +24,8 @@ case $WPORG_ZIP_URL in
 esac
 prepare
 
-release_py() {
-	python3 "$LIB_DIR/release.py" "$@"
+release_meta() {
+	run_bun "$LIB_DIR/release.ts" "$@"
 }
 
 # REPLY = the numeric Stable Tag in trunk/readme.txt at REV.
@@ -34,8 +33,8 @@ stable_at() {
 	svn_kind "$BASE/trunk" readme.txt "$1"
 	[ "$REPLY" = file ] || fail "trunk/readme.txt is not a file at r$1"
 	svn_cat "$BASE/trunk/readme.txt" "$1" "$WORK/trunk-readme.txt"
-	REPLY=$(release_py stable-tag "$WORK/trunk-readme.txt")
-	release_py version "$REPLY" ||
+	REPLY=$(release_meta stable-tag "$WORK/trunk-readme.txt")
+	release_meta version "$REPLY" ||
 		fail "the trunk/readme.txt Stable Tag is not a numeric version; first releases are not supported"
 }
 
@@ -43,7 +42,7 @@ stable_at() {
 destination_absent() {
 	local found
 	svn_names "$BASE/tags" "$1"
-	found=$(printf '%s\n' "$REPLY" | release_py equivalents "$VERSION")
+	found=$(printf '%s\n' "$REPLY" | release_meta equivalents "$VERSION")
 	if [ -n "$found" ]; then
 		fail "tags/$VERSION already exists at r$1 (or under an equivalent spelling); released tags are never reused"
 	fi
@@ -85,10 +84,10 @@ download
 
 STAGE="inspecting the artifact"
 mkdir "$WORK/artifact"
-ROOT=$(python3 "$LIB_DIR/archive.py" extract "$WORK/artifact.zip" "$WORK/artifact")
-VERSION=$(release_py plugin-version "$ROOT")
-[ "$(release_py compare "$VERSION" "$S")" = gt ] || fail "the plugin version $VERSION is not newer than the stable $S"
-[ "$(release_py stable-tag "$ROOT/readme.txt")" = "$VERSION" ] ||
+ROOT=$(run_bun "$LIB_DIR/archive.ts" extract "$WORK/artifact.zip" "$WORK/artifact")
+VERSION=$(release_meta plugin-version "$ROOT")
+[ "$(release_meta compare "$VERSION" "$S")" = gt ] || fail "the plugin version $VERSION is not newer than the stable $S"
+[ "$(release_meta stable-tag "$ROOT/readme.txt")" = "$VERSION" ] ||
 	fail "the Stable Tag in the artifact readme.txt is not $VERSION"
 
 STAGE="checking tags/$VERSION and tags/$S"
@@ -99,7 +98,7 @@ SOURCE_CHANGED=$REPLY
 # Stop with MESSAGE when anything in the new tag sets a content-transforming property.
 check_tag_props() {
 	svn_read proplist -R --xml -- "$TAG"
-	python3 "$LIB_DIR/svnxml.py" check-props <"$WORK/out" || fail "$1"
+	run_bun "$LIB_DIR/svnxml.ts" check-props <"$WORK/out" || fail "$1"
 }
 
 STAGE="copying tags/$S into a working copy"
@@ -110,14 +109,14 @@ svn_read copy --quiet --ignore-externals -r "$R" -- "$BASE/tags/$S@$R" "$TAG"
 check_tag_props "tags/$S has SVN properties that change file contents; an exact release cannot keep them"
 
 STAGE="synchronising tags/$VERSION with the artifact"
-python3 "$LIB_DIR/tree.py" sync "$ROOT" "$TAG"
-CHANGES=$(python3 "$LIB_DIR/tree.py" reconcile "$TAG" "$WORK/svn-config")
+run_bun "$LIB_DIR/tree.ts" sync "$ROOT" "$TAG"
+CHANGES=$(run_bun "$LIB_DIR/tree.ts" reconcile "$TAG" "$WORK/svn-config")
 check_tag_props "the working copy of tags/$VERSION has SVN properties that change file contents"
 
 STAGE="validating tags/$VERSION before the commit"
-[ "$(release_py plugin-version "$TAG")" = "$VERSION" ] || fail "the working copy's plugin Version is not $VERSION"
-[ "$(release_py stable-tag "$TAG/readme.txt")" = "$VERSION" ] || fail "the working copy's Stable Tag is not $VERSION"
-python3 "$LIB_DIR/tree.py" compare "$ROOT" "$TAG" || fail "the working copy does not match the artifact"
+[ "$(release_meta plugin-version "$TAG")" = "$VERSION" ] || fail "the working copy's plugin Version is not $VERSION"
+[ "$(release_meta stable-tag "$TAG/readme.txt")" = "$VERSION" ] || fail "the working copy's Stable Tag is not $VERSION"
+run_bun "$LIB_DIR/tree.ts" compare "$ROOT" "$TAG" || fail "the working copy does not match the artifact"
 [ "$CHANGES" -gt 0 ] || fail "the artifact is identical to tags/$S; there is nothing to release"
 
 STAGE="rechecking before the commit"
@@ -153,7 +152,7 @@ RECOVERY="tags/$VERSION was created at r$N but not verified against the artifact
 
 STAGE="verifying tags/$VERSION at r$N"
 svn_read export --quiet --ignore-externals -r "$N" -- "$BASE/tags/$VERSION@$N" "$WORK/verify"
-python3 "$LIB_DIR/tree.py" compare "$ROOT" "$WORK/verify" || fail "tags/$VERSION at r$N does not match the artifact"
+run_bun "$LIB_DIR/tree.ts" compare "$ROOT" "$WORK/verify" || fail "tags/$VERSION at r$N does not match the artifact"
 
 RECOVERY=
 output version "$VERSION"

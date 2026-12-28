@@ -1,0 +1,69 @@
+name: PHP Tests
+
+# Runs batched Codeception PHP test suites through the shared workflow in
+# stellarwp/plugin-toolbox/.github/workflows/php-tests.yml.
+#
+# Add-ons run 1 bin per PHP version (`integration,wpunit,snapshot`). Larger repositories can pass
+# `bins` to split suites into balanced bins, e.g.:
+#   bins: '[{"name":"integration-woo","suites":"integration,woocommerce"},{"name":"wpunit-snapshot","suites":"wpunit,snapshot"}]'
+#
+# Run it locally: `slic use <target> && slic run integration`
+
+on:
+  workflow_dispatch:
+    inputs:
+      debug:
+        type: boolean
+        description: 'Run tests with Slic and Codeception debug enabled'
+        required: false
+        default: false
+  push:
+    branches: [main]
+  pull_request:
+    types:
+      - edited
+      - labeled
+      - opened
+      - ready_for_review
+      - reopened
+      - synchronize
+      - unlabeled
+
+concurrency:
+  group: >-
+    php-tests-${{
+      github.event_name == 'pull_request'
+      && (github.event.action != 'edited' || github.event.changes.base != null)
+      && ((github.event.action != 'labeled' && github.event.action != 'unlabeled') || github.event.label.name == 'run-php-tests')
+      && github.event.pull_request.number
+      || github.run_id
+    }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+jobs:
+  php-tests:
+    if: >-
+      ${{
+        github.event_name != 'pull_request'
+        || (
+          (github.event.action != 'edited' || github.event.changes.base != null)
+          && ((github.event.action != 'labeled' && github.event.action != 'unlabeled') || github.event.label.name == 'run-php-tests')
+        )
+      }}
+    permissions:
+      contents: read
+      pull-requests: read
+    uses: stellarwp/plugin-toolbox/.github/workflows/php-tests.yml@main
+    with:
+      target: my-plugin
+      php-versions: '["7.4","8.3"]'
+      bins: '[{"name":"all","suites":"integration,wpunit,snapshot"}]'
+      debug: ${{ inputs.debug || false }}
+      skip-draft-prefixes: |
+        release/
+        bucket/
+    secrets:
+      github-token: ${{ secrets.GH_BOT_TOKEN }}

@@ -120,7 +120,7 @@ Every action outputs `version` and `revision` once it has verified its result. A
 
 ## Requirements
 
-An Ubuntu runner with bash, Subversion 1.10 or newer (`svn`, and `svnmucc` for `set-stable` and `update-trunk`), Python 3.8 or newer, and, for `tag`, curl. Ubuntu runner images may not include Subversion: install the `subversion` package as in the example. Each action checks its tools and stops with a clear error if one is missing or the runner isn't Linux.
+An Ubuntu runner with bash, Subversion 1.10 or newer (`svn`, and `svnmucc` for `set-stable` and `update-trunk`), Bun (installed automatically if not already on `PATH`), and, for `tag`, curl. Ubuntu runner images may not include Subversion: install the `subversion` package as in the example. Each action checks its tools and stops with a clear error if one is missing or the runner isn't Linux.
 
 ## What gets checked
 
@@ -217,10 +217,10 @@ Then:
 
 ## Tests
 
-Locally, with Subversion, Python 3 and openssl installed:
+Locally, with Subversion, Bun and openssl installed:
 
 ```sh
-python3 -m unittest discover -s tests/wporg-svn -v
+bun test --timeout 180000 tests/wporg-svn
 shellcheck -x .github/actions/wporg-svn/*/*.sh .github/actions/wporg-svn/lib/svn.sh tests/wporg-svn/guard/bin/*
 actionlint && actionlint .github/actions/wporg-svn/examples/release.yml
 ```
@@ -230,5 +230,5 @@ The tests run the real scripts against throwaway `file://` repositories and a lo
 Read-only checks against real plugins are opt-in. They read from wordpress.org, and every write goes to a local repository:
 
 ```sh
-WPORG_LIVE=1 python3 -m unittest discover -s tests/wporg-svn -p test_live.py -v
+WPORG_LIVE=1 bun test --timeout 180000 tests/wporg-svn/live.spec.ts
 ```
