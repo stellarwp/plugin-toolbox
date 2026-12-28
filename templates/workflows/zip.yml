@@ -14,7 +14,9 @@ name: Generate Zip
 # The inputs are the interface the packaging bot and the release dashboard dispatch. The bot sends
 # `ref` and `production`; the dashboard sends those and `prerelease: rc` for its RC build, so a copy
 # that drops `prerelease` fails that build with a 422. `prerelease` and `sequence` name a QA build;
-# `expected_version` refuses a build of the wrong ref.
+# `expected_version` refuses a build of the wrong ref. The dashboard also sends `request_id` when the
+# workflow declares it and puts it in `run-name`, as below. The bot never sends it, and a copy can
+# drop both.
 #
 # Run it locally: `pup build`, then the after-build commands of the release-zip step when the file
 # keeps any (the POT below), then `pup check --dev && pup i18n && pup package "$(pup get-version --dev)"`.
@@ -68,6 +70,14 @@ on:
         required: false
         type: string
         default: ''
+      # The release dashboard sends a code here and finds the run by its name when GitHub doesn't
+      # return the run id. The input is optional. A run started by hand leaves it empty and keeps the
+      # plain name.
+      request_id:
+        description: 'Set by the release dashboard to find this run'
+        required: false
+        type: string
+        default: ''
       # The dashboard and the packaging bot never send this input, so their runs always use the
       # default. A repository without Blacksmith changes the default to ubuntu-24.04.
       runs-on:
@@ -75,6 +85,8 @@ on:
         required: false
         type: string
         default: blacksmith-4vcpu-ubuntu-2404
+
+run-name: ${{ inputs.request_id && format('Generate Zip {0} · {1}', inputs.ref, inputs.request_id) || format('Generate Zip {0}', inputs.ref) }}
 
 permissions:
   contents: read
